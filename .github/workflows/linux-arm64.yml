@@ -40,6 +40,8 @@ jobs:
 
       - name: Build Linux arm64 binary
         working-directory: native
+        env:
+          DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
         run: cargo build --release
 
       - name: Package Linux arm64 tarball
