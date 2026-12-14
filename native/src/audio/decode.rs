@@ -1,5 +1,6 @@
 // one long-lived thread that turns the current song into samples at the speaker's rate, fades into the next one, and keeps the ring topped up
 
+use super::convolver::{load_ir, Convolver};
 use super::stream::{Reader, StreamBuffer};
 use super::Shared;
 use rtrb::Producer;
@@ -85,10 +86,13 @@ struct Decoder {
     // samples ready for the ring, and the frames written into it so far
     ready: Vec<f32>,
     written: u64,
+    // the impulse convolver over the mixed stereo, and the impulse+rate it was built from
+    conv: Option<Convolver>,
+    conv_key: String,
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0 };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0, conv: None, conv_key: String::new() };
     loop {
         // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
         let command = if d.current.is_none() && d.ready.is_empty() {
@@ -128,6 +132,11 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
 
 impl Decoder {
     fn obey(&mut self, command: Command) {
+        // a new song or a seek starts the convolver's history over, so the last song does not ring into the next
+        if matches!(command, Command::Load { .. } | Command::Seek(_) | Command::Stop) {
+            self.conv = None;
+            self.conv_key.clear();
+        }
         match command {
             Command::Load { buffer, gain, duration } => {
                 self.ready.clear();
@@ -236,6 +245,7 @@ impl Decoder {
             Some(mut stereo) => {
                 scale(&mut stereo, track.gain);
                 track.frames += (stereo.len() / 2) as u64;
+                apply_conv(&mut self.conv, &mut self.conv_key, &self.shared, self.rate, &mut stereo);
                 spread(&stereo, self.channels, &mut self.ready);
             }
             None => self.finish_current(),
@@ -326,6 +336,7 @@ impl Decoder {
         fade.done += frames as u64;
         fade.next.frames += frames as u64;
         cur.frames += frames as u64;
+        apply_conv(&mut self.conv, &mut self.conv_key, &self.shared, self.rate, &mut mixed);
         spread(&mixed, self.channels, &mut self.ready);
         let over = fade.done >= fade.total || (fade.out_ended && fade.out.is_empty()) || next_ended;
         if over {
@@ -358,6 +369,31 @@ fn codecs() -> &'static CodecRegistry {
         registry.register_audio_decoder_at_tier::<symphonia_opus::OpusDecoder>(Tier::Fallback);
         registry
     })
+}
+
+// the impulse over the mixed stereo, (re)loaded only when the picked file or the speaker rate changes
+fn apply_conv(conv: &mut Option<Convolver>, conv_key: &mut String, shared: &Shared, rate: u32, stereo: &mut [f32]) {
+    let settings = match shared.conv.lock() {
+        Ok(s) => s.clone(),
+        Err(_) => return,
+    };
+    let Some(path) = settings.path.clone().filter(|_| settings.enabled) else {
+        *conv = None;
+        conv_key.clear();
+        return;
+    };
+    let key = format!("{}@{rate}", path.display());
+    if *conv_key != key {
+        *conv_key = key.clone();
+        *conv = load_ir(&path, rate).map(|ir| Convolver::new(ir, settings.wet, key));
+        if conv.is_none() {
+            crate::diag::log(&format!("convolver: could not load impulse {}", path.display()));
+        }
+    }
+    if let Some(c) = conv.as_mut() {
+        c.set_wet(settings.wet);
+        c.process(stereo);
+    }
 }
 
 fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
