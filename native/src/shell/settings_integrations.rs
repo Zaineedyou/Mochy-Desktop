@@ -20,15 +20,29 @@ const DC_CARD: Color = Color::hex(0x111214);
 const DC_TEXT: Color = Color::hex(0xdbdee1);
 const DC_MUTED: Color = Color::hex(0xb5bac1);
 const DC_BUTTON: Color = Color::hex(0x4e5058);
+// where the two profile buttons can open, value and label
+const BUTTON_TARGETS: [(&str, &str); 7] = [
+    ("youtube_music", "YouTube Music"),
+    ("youtube", "YouTube"),
+    ("spotify", "Spotify"),
+    ("apple", "Apple Music"),
+    ("tidal", "Tidal"),
+    ("mochy", "Mochy"),
+    ("none", "None"),
+];
 
 // the text being typed on these pages, copied from settings when a page opens and written back as it changes
 #[derive(Default)]
 pub(crate) struct IntegrationsUi {
     pub sub: Option<&'static str>,
     loaded: bool,
+    name: String,
     details: String,
     state: String,
     large_text: String,
+    small_text: String,
+    btn1_text: String,
+    btn2_text: String,
     client_id: String,
     lb_token: String,
     lfm_key: String,
@@ -68,9 +82,13 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 fn load_fields(shell: &mut Shell) {
     let s = &shell.settings;
     let f = &mut shell.settings_ui.integrations;
+    f.name = pref_str(s, &["integrations", "discord", "name"], "{artist} on {app}").to_string();
     f.details = pref_str(s, &["integrations", "discord", "details"], "{name}").to_string();
     f.state = pref_str(s, &["integrations", "discord", "state"], "{artist}").to_string();
     f.large_text = pref_str(s, &["integrations", "discord", "largeText"], "{album}").to_string();
+    f.small_text = pref_str(s, &["integrations", "discord", "smallText"], "{quality}").to_string();
+    f.btn1_text = pref_str(s, &["integrations", "discord", "button1Text"], "").to_string();
+    f.btn2_text = pref_str(s, &["integrations", "discord", "button2Text"], "").to_string();
     f.client_id = pref_str(s, &["integrations", "discord", "clientId"], "").to_string();
     f.lb_token = pref_str(s, &["integrations", "listenbrainz", "token"], "").to_string();
     f.lfm_key = pref_str(s, &["integrations", "lastfm", "key"], "").to_string();
@@ -182,16 +200,59 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     }
     let kinds = ["Listening", "Playing"].iter().enumerate().fold(row().gap(7.0), |r, (i, label)| r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening)));
 
+    let refresh = pref_f32(s, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
+    let (r_refresh, refresh_changed) = slider_row(ui, id("dc-refresh"), "Refresh", format!("{}s", refresh.round() as i32), refresh, 1.0, 10.0, 1.0);
+    if let Some(v) = refresh_changed {
+        set_pref(&mut shell.settings, &["integrations", "discord", "refreshSeconds"], json!(v.round()));
+        *dirty = true;
+    }
+
+    let small_mode = pref_str(s, &["integrations", "discord", "smallImage"], "status").to_string();
+    let mut small_chips = row().gap(7.0);
+    for (i, mode) in ["status", "artwork", "none"].iter().enumerate() {
+        if ui.clicked(id_at("dc-small-img", i)) {
+            set_pref(&mut shell.settings, &["integrations", "discord", "smallImage"], json!(mode));
+            *dirty = true;
+        }
+        small_chips = small_chips.child(chip(ui, id_at("dc-small-img", i), ["Status", "Artwork", "None"][i], *mode == small_mode.as_str()));
+    }
+
+    // the two buttons friends can press, each a label and where it opens
+    let mut button_rows = col().gap(10.0);
+    for slot in 1..=2u32 {
+        let text_value = if slot == 1 { &mut shell.settings_ui.integrations.btn1_text } else { &mut shell.settings_ui.integrations.btn2_text };
+        let (field, changed, _) = text_field(ui, id_at("dc-btn-text", slot as usize), text_value, TextFieldOpts { placeholder: if slot == 1 { "Listen on YouTube Music" } else { "Get Mochy" }, max_len: 32, ..TextFieldOpts::default() });
+        if changed {
+            let v = text_value.clone();
+            set_pref(&mut shell.settings, &["integrations", "discord", &format!("button{slot}Text")], json!(v));
+            *dirty = true;
+        }
+        let cur = pref_str(s, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
+        let pill = id_at("dc-btn-target", slot as usize);
+        if ui.clicked(pill) {
+            let pos = BUTTON_TARGETS.iter().position(|(v, _)| *v == cur.as_str()).unwrap_or(0);
+            let next = BUTTON_TARGETS[(pos + 1) % BUTTON_TARGETS.len()].0;
+            set_pref(&mut shell.settings, &["integrations", "discord", &format!("button{slot}Target")], json!(next));
+            *dirty = true;
+        }
+        let cur_label = BUTTON_TARGETS.iter().find(|(v, _)| *v == cur.as_str()).map(|(_, l)| *l).unwrap_or("Mochy");
+        button_rows = button_rows.child(row().gap(8.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(action_pill(ui, pill, cur_label, false, false)));
+    }
+
     let fields = [
-        ("dc-details", "Top line", "details", 0usize),
-        ("dc-state", "Second line", "state", 1),
-        ("dc-large", "Cover hover text", "largeText", 2),
+        ("dc-name", "App name", "name", 0usize),
+        ("dc-details", "Top line", "details", 1),
+        ("dc-state", "Second line", "state", 2),
+        ("dc-large", "Cover hover text", "largeText", 3),
+        ("dc-small", "Small hover text", "smallText", 4),
     ];
     let mut lines = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(12.0);
     for (me, label, key, slot) in fields {
         let value = match slot {
-            0 => &mut shell.settings_ui.integrations.details,
-            1 => &mut shell.settings_ui.integrations.state,
+            0 => &mut shell.settings_ui.integrations.name,
+            1 => &mut shell.settings_ui.integrations.details,
+            2 => &mut shell.settings_ui.integrations.state,
+            4 => &mut shell.settings_ui.integrations.small_text,
             _ => &mut shell.settings_ui.integrations.large_text,
         };
         let (field, changed, _) = text_field(ui, id(me), value, TextFieldOpts { placeholder: "Leave empty to hide this line", max_len: 120, ..TextFieldOpts::default() });
@@ -202,7 +263,7 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         }
         lines = lines.child(col().gap(6.0).child(text(label, bold(12.5, TEXT_SECONDARY)).margin(0.0, 0.0, 0.0, 4.0)).child(field));
     }
-    let tokens = ["{name}", "{artist}", "{album}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
+    let tokens = ["{name}", "{artist}", "{album}", "{quality}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
         r.child(row().px(9.0).py(4.0).radius(999.0).bg(Color::WHITE.with_alpha(0.08)).child(text(*t, font(11.5, TEXT_SECONDARY))))
     });
     lines = lines.child(tokens);
@@ -228,8 +289,13 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         .child(card_group().margin(14.0, 0.0, 0.0, 0.0).child(r_on).child(row_divider()).child(r_hide).child(row_divider()).child(r_btn))
         .child(section_title("Activity"))
         .child(kinds.margin(0.0, 0.0, 0.0, 4.0))
+        .child(card_group().margin(10.0, 0.0, 0.0, 0.0).child(r_refresh))
         .child(section_title("Lines"))
         .child(lines)
+        .child(section_title("Small image"))
+        .child(small_chips)
+        .child(section_title("Buttons"))
+        .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(button_rows))
         .child(section_title("Discord app"))
         .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(id_field))
 }
@@ -270,6 +336,9 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         None => row().size(80.0, 80.0).radius(10.0).center().bg(Color::hex(0x2b2d31)).child(icon("music", 26.0, DC_MUTED)),
     };
     let mut words = col().grow(1.0).min_w(0.0).gap(3.0).justify_center();
+    if let Some(n) = a.name.clone() {
+        words = words.child(text(n, bold(14.0, DC_TEXT).lines(1)));
+    }
     if let Some(d) = a.details.clone() {
         words = words.child(text(d, bold(14.0, DC_TEXT).lines(1)));
     }
@@ -277,6 +346,9 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         words = words.child(text(s, font(13.0, DC_MUTED).lines(1)));
     }
     if let Some(t) = a.large_text.clone() {
+        words = words.child(text(t, font(12.0, DC_MUTED).lines(1)));
+    }
+    if let Some(t) = a.small_text.clone() {
         words = words.child(text(t, font(12.0, DC_MUTED).lines(1)));
     }
     let progress = if a.end_ms.is_some() && duration > 0.0 { (position / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };

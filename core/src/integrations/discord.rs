@@ -15,7 +15,9 @@ const RETRY: Duration = Duration::from_secs(15);
 pub struct Activity {
     // 2 means listening to and 0 means playing
     pub kind: u8,
+    pub name: Option<String>,
     pub details: Option<String>,
+    pub details_url: Option<String>,
     pub state: Option<String>,
     pub large_image: Option<String>,
     pub large_text: Option<String>,
@@ -139,8 +141,14 @@ fn run(rx: Receiver<Msg>, mut client_id: String, status: Arc<AtomicU8>) {
 
 fn activity_json(a: &Activity) -> Value {
     let mut v = json!({ "type": a.kind, "instance": false });
+    if let Some(n) = &a.name {
+        v["name"] = json!(n);
+    }
     if let Some(d) = &a.details {
         v["details"] = json!(d);
+    }
+    if let Some(u) = &a.details_url {
+        v["details_url"] = json!(u);
     }
     if let Some(s) = &a.state {
         v["state"] = json!(s);
@@ -188,8 +196,8 @@ pub fn line(text: &str, max: usize) -> Option<String> {
 }
 
 // fills the placeholders people can put in any line
-pub fn fill(template: &str, title: &str, artist: &str, album: &str) -> String {
-    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{app}", "Mochy")
+pub fn fill(template: &str, title: &str, artist: &str, album: &str, quality: &str) -> String {
+    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{quality}", quality).replace("{app}", "Mochy")
 }
 
 #[cfg(unix)]
@@ -289,6 +297,7 @@ mod tests {
         assert_eq!(line("  ", 128), None);
         assert_eq!(line("a", 128).unwrap().chars().count(), 2);
         assert_eq!(line(&"x".repeat(200), 128).unwrap().chars().count(), 128);
-        assert_eq!(fill("{artist} on {app}", "Song", "Someone", ""), "Someone on Mochy");
+        assert_eq!(fill("{artist} on {app}", "Song", "Someone", "", ""), "Someone on Mochy");
+        assert_eq!(fill("{quality} {name}", "Song", "Someone", "", "FLAC"), "FLAC Song");
     }
 }

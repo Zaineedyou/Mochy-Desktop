@@ -114,9 +114,10 @@ impl Integrations {
     fn presence(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32) {
         let on = pref_bool(settings, &["integrations", "discord", "enabled"], true);
         let clear_on_pause = pref_bool(settings, &["integrations", "discord", "clearOnPause"], false);
+        let every = pref_f32(settings, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
         let wanted = song.filter(|_| on && (playing || !clear_on_pause));
         let Some(song) = wanted else {
-            if self.presence.take().is_some() || now - self.presence_at > PRESENCE_EVERY * 4.0 {
+            if self.presence.take().is_some() || now - self.presence_at > every * 4.0 {
                 self.presence_at = now;
                 backend.presence(None);
             }
@@ -125,7 +126,7 @@ impl Integrations {
         let start = unix_now() - position as i64;
         // a seek moves the start by more than a couple of seconds, the playhead's own drift doesn't count
         let same = self.presence.as_ref().is_some_and(|(id, was_playing, at)| *id == song.id && *was_playing == playing && (at - start).abs() <= 2);
-        if same && now - self.presence_at < PRESENCE_EVERY {
+        if same && now - self.presence_at < every {
             return;
         }
         self.presence = Some((song.id.clone(), playing, start));
@@ -138,11 +139,84 @@ impl Integrations {
     }
 }
 
+const LOGO_URL: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/assets/discord/v1/mochy.png";
+const STATUS_BASE: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/assets/discord/v1";
+
+// the spinning playback badge the android app shows in the small slot, 21 frames at 25fps picked by the clock
+fn status_image(playing: bool) -> String {
+    let frame = ((unix_ms() / 40) as usize) % 21;
+    format!("{STATUS_BASE}/status_{}_{frame:02}.png", if playing { "playing" } else { "paused" })
+}
+
+// what {quality} stands for: a local file's format, a paired device, or nothing known for a stream
+fn quality_of(song: &SongItem) -> String {
+    match song.source.as_deref() {
+        None => String::new(),
+        Some(s) if s.starts_with("link:") => "Link".into(),
+        Some(s) => std::path::Path::new(s).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_uppercase()).unwrap_or_default(),
+    }
+}
+
+fn escape_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+// the page a button opens for a song: the song itself where mochy knows it, a search otherwise
+fn button_link(target: &str, song: &SongItem) -> Option<String> {
+    let is_yt = song.source.is_none();
+    let query = escape_query(format!("{} {}", song.title, song.artist_names()).trim());
+    Some(match target {
+        "youtube_music" => {
+            if is_yt {
+                format!("https://music.youtube.com/watch?v={}", song.id)
+            } else {
+                format!("https://music.youtube.com/search?q={query}")
+            }
+        }
+        "youtube" => {
+            if is_yt {
+                format!("https://www.youtube.com/watch?v={}", song.id)
+            } else {
+                format!("https://www.youtube.com/results?search_query={query}")
+            }
+        }
+        "spotify" => format!("https://open.spotify.com/search/{query}"),
+        "apple" => format!("https://music.apple.com/search?term={query}"),
+        "tidal" => format!("https://listen.tidal.com/search?q={query}"),
+        "mochy" => GITHUB_URL.to_string(),
+        _ => return None,
+    })
+}
+
+fn discord_button(settings: &AppSettings, slot: u32, song: &SongItem, artist: &str, album: &str, quality: &str) -> Option<(String, String)> {
+    let target = pref_str(settings, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
+    if target == "none" {
+        return None;
+    }
+    let url = button_link(&target, song)?;
+    let own = pref_str(settings, &["integrations", "discord", &format!("button{slot}Text")], "").trim().to_string();
+    let label = if own.is_empty() {
+        if slot == 1 { "Listen on YouTube Music" } else { "Get Mochy" }.to_string()
+    } else {
+        own
+    };
+    let label = line(&fill(&label, &song.title, artist, album, quality), 32)?;
+    Some((label, url))
+}
+
 // discord's status for a song, the same one the settings page previews
 pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, duration: f64, playing: bool) -> Activity {
     let artist = song.artist_names();
     let album = song.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
-    let text = |key: &str, default: &str, max: usize| line(&fill(pref_str(settings, &["integrations", "discord", key], default), &song.title, &artist, &album), max);
+    let quality = quality_of(song);
+    let text = |key: &str, default: &str, max: usize| line(&fill(pref_str(settings, &["integrations", "discord", key], default), &song.title, &artist, &album, &quality), max);
     let listening = pref_str(settings, &["integrations", "discord", "kind"], "listening") != "playing";
     let length = if duration > 0.0 { duration } else { song.duration.unwrap_or(0) as f64 };
     let (start_ms, end_ms) = if playing && length > 0.0 {
@@ -153,18 +227,29 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     };
     let mut buttons = Vec::new();
     if pref_bool(settings, &["integrations", "discord", "buttons"], true) {
-        buttons.push(("Listen on YouTube Music".to_string(), format!("https://music.youtube.com/watch?v={}", song.id)));
-        buttons.push(("Get Mochy".to_string(), GITHUB_URL.to_string()));
+        for slot in 1..=2 {
+            if let Some(b) = discord_button(settings, slot, song, &artist, &album, &quality) {
+                buttons.push(b);
+            }
+        }
     }
     let cover = song.thumbnail.trim();
+    let cover_url = cover.starts_with("https://").then(|| cover.to_string());
+    let small_image = match pref_str(settings, &["integrations", "discord", "smallImage"], "status") {
+        "none" => None,
+        "artwork" => cover_url.clone(),
+        _ => Some(status_image(playing)),
+    };
     Activity {
         kind: if listening { 2 } else { 0 },
+        name: text("name", "{artist} on {app}", 128),
         details: text("details", "{name}", 128),
         state: text("state", "{artist}", 128),
-        large_image: (cover.starts_with("https://")).then(|| cover.to_string()),
+        details_url: song.source.is_none().then(|| format!("https://music.youtube.com/watch?v={}", song.id)),
+        large_image: cover_url.or_else(|| Some(LOGO_URL.to_string())),
         large_text: text("largeText", "{album}", 128),
-        small_image: None,
-        small_text: None,
+        small_image,
+        small_text: text("smallText", "{quality}", 128),
         start_ms,
         end_ms,
         buttons,
