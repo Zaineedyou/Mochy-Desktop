@@ -34,7 +34,7 @@ mod widgets;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -281,6 +281,8 @@ struct Running {
     lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
+    // the last ime cursor rectangle told to the window, so a steady frame does not keep re-sending it
+    ime_area: Option<(i32, i32, i32, i32)>,
     blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
@@ -818,6 +820,7 @@ impl Running {
             fling: None,
             lift_pointer: false,
             keyboard_up: false,
+            ime_area: None,
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
@@ -992,12 +995,35 @@ impl Running {
         }
     }
 
-    // keeps the operating system's input method enabled while a text field has focus
+    // keeps the operating system's input method enabled while a text field has focus, and tells it where the text cursor is, because some compositors only raise the soft keyboard for a tap on that row and stay hidden while no rectangle was ever reported
     fn sync_ime(&mut self, window: &Window) {
         let wanted = self.ui.has_focus();
         if wanted != self.keyboard_up {
             self.keyboard_up = wanted;
             window.set_ime_allowed(wanted);
+            if !wanted {
+                self.ime_area = None;
+            }
+        }
+        if wanted {
+            let scale = window.scale_factor();
+            let area = self.ui.focused_id().and_then(|id| self.ui.rect(id)).map(|r| {
+                (
+                    (r.x as f64 * scale) as i32,
+                    (r.y as f64 * scale) as i32,
+                    (r.w as f64 * scale) as i32,
+                    (r.h as f64 * scale) as i32,
+                )
+            });
+            if let Some(area) = area {
+                if self.ime_area != Some(area) {
+                    self.ime_area = Some(area);
+                    window.set_ime_cursor_area(
+                        PhysicalPosition::new(area.0 as f64, area.1 as f64),
+                        PhysicalSize::new(area.2.max(1) as f64, area.3.max(1) as f64),
+                    );
+                }
+            }
         }
     }
 

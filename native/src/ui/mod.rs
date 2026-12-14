@@ -362,6 +362,10 @@ impl Ui {
         self.focused == Some(id)
     }
 
+    pub fn focused_id(&self) -> Option<Id> {
+        self.focused
+    }
+
     pub fn has_focus(&self) -> bool {
         self.focused.is_some()
     }
