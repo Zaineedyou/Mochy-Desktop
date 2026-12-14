@@ -1077,7 +1077,7 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 .py(10.0)
                 .gap(8.0)
                 .align_center()
-                .child(text(conv_name, font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0).lines(1))
+                .child(text(conv_name, font(12.5, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
                 .child(action_pill(ui, id("conv-pick"), "Choose impulse", false, true))
                 .child(action_pill(ui, id("conv-clear"), "Clear", false, false)),
         );

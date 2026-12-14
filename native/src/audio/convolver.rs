@@ -65,11 +65,11 @@ fn finish(mut v: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
 }
 
 fn load_wav(path: &Path) -> Option<(Vec<f32>, Vec<f32>, u32)> {
-    use symphonia::core::audio::AudioDecoderOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::formats::probe::Hint;
     use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().map(|m| m.len()).unwrap_or(0) > MAX_WAV_BYTES {

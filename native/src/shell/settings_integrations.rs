@@ -82,17 +82,17 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 fn load_fields(shell: &mut Shell) {
     let s = &shell.settings;
     let f = &mut shell.settings_ui.integrations;
-    f.name = pref_str(s, &["integrations", "discord", "name"], "{artist} on {app}").to_string();
-    f.details = pref_str(s, &["integrations", "discord", "details"], "{name}").to_string();
-    f.state = pref_str(s, &["integrations", "discord", "state"], "{artist}").to_string();
-    f.large_text = pref_str(s, &["integrations", "discord", "largeText"], "{album}").to_string();
-    f.small_text = pref_str(s, &["integrations", "discord", "smallText"], "{quality}").to_string();
-    f.btn1_text = pref_str(s, &["integrations", "discord", "button1Text"], "").to_string();
-    f.btn2_text = pref_str(s, &["integrations", "discord", "button2Text"], "").to_string();
-    f.client_id = pref_str(s, &["integrations", "discord", "clientId"], "").to_string();
-    f.lb_token = pref_str(s, &["integrations", "listenbrainz", "token"], "").to_string();
-    f.lfm_key = pref_str(s, &["integrations", "lastfm", "key"], "").to_string();
-    f.lfm_secret = pref_str(s, &["integrations", "lastfm", "secret"], "").to_string();
+    f.name = pref_str(&shell.settings, &["integrations", "discord", "name"], "{artist} on {app}").to_string();
+    f.details = pref_str(&shell.settings, &["integrations", "discord", "details"], "{name}").to_string();
+    f.state = pref_str(&shell.settings, &["integrations", "discord", "state"], "{artist}").to_string();
+    f.large_text = pref_str(&shell.settings, &["integrations", "discord", "largeText"], "{album}").to_string();
+    f.small_text = pref_str(&shell.settings, &["integrations", "discord", "smallText"], "{quality}").to_string();
+    f.btn1_text = pref_str(&shell.settings, &["integrations", "discord", "button1Text"], "").to_string();
+    f.btn2_text = pref_str(&shell.settings, &["integrations", "discord", "button2Text"], "").to_string();
+    f.client_id = pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").to_string();
+    f.lb_token = pref_str(&shell.settings, &["integrations", "listenbrainz", "token"], "").to_string();
+    f.lfm_key = pref_str(&shell.settings, &["integrations", "lastfm", "key"], "").to_string();
+    f.lfm_secret = pref_str(&shell.settings, &["integrations", "lastfm", "secret"], "").to_string();
     f.loaded = true;
 }
 
@@ -105,8 +105,8 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         (true, _) if discord_client_missing(shell) => ("Needs an application ID".to_string(), false),
         (true, _) => ("Waiting for the Discord app".to_string(), false),
     };
-    let lfm_user = pref_str(s, &["integrations", "lastfm", "user"], "").to_string();
-    let lb_user = pref_str(s, &["integrations", "listenbrainz", "user"], "").to_string();
+    let lfm_user = pref_str(&shell.settings, &["integrations", "lastfm", "user"], "").to_string();
+    let lb_user = pref_str(&shell.settings, &["integrations", "listenbrainz", "user"], "").to_string();
     let signed = |user: &str| if user.is_empty() { "Not connected".to_string() } else { format!("Signed in as {user}") };
     let mcp_on = pref_bool(s, &["integrations", "mcp", "enabled"], false);
     let (mcp_line, mcp_live) = if !mcp_on {
@@ -122,7 +122,7 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     };
 
     let scrobble = scrobbling_on(s);
-    let at = pref_f32(s, &["integrations", "scrobbleAt"], 0.5).clamp(0.3, 1.0);
+    let at = pref_f32(&shell.settings, &["integrations", "scrobbleAt"], 0.5).clamp(0.3, 1.0);
     let (r_scrob, f_scrob) = toggle_row(ui, id("int-scrobble"), Some("chart"), "Scrobble", scrobble);
     let (r_at, at_changed) = slider_row(ui, id("int-scrobble-at"), "Scrobble after", format!("{}%", (at * 100.0).round() as i32), at, 0.3, 1.0, 0.05);
     if f_scrob {
@@ -182,7 +182,7 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     let on = pref_bool(s, &["integrations", "discord", "enabled"], true);
     let hide = pref_bool(s, &["integrations", "discord", "clearOnPause"], false);
     let buttons = pref_bool(s, &["integrations", "discord", "buttons"], true);
-    let listening = pref_str(s, &["integrations", "discord", "kind"], "listening") != "playing";
+    let listening = pref_str(&shell.settings, &["integrations", "discord", "kind"], "listening") != "playing";
     let (r_on, f_on) = toggle_row(ui, id("dc-on"), Some("share"), "Show on my profile", on);
     let (r_hide, f_hide) = toggle_row(ui, id("dc-hide"), Some("pause"), "Hide while paused", hide);
     let (r_btn, f_btn) = toggle_row(ui, id("dc-buttons"), Some("link"), "Buttons", buttons);
@@ -200,14 +200,14 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     }
     let kinds = ["Listening", "Playing"].iter().enumerate().fold(row().gap(7.0), |r, (i, label)| r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening)));
 
-    let refresh = pref_f32(s, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
+    let refresh = pref_f32(&shell.settings, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
     let (r_refresh, refresh_changed) = slider_row(ui, id("dc-refresh"), "Refresh", format!("{}s", refresh.round() as i32), refresh, 1.0, 10.0, 1.0);
     if let Some(v) = refresh_changed {
         set_pref(&mut shell.settings, &["integrations", "discord", "refreshSeconds"], json!(v.round()));
         *dirty = true;
     }
 
-    let small_mode = pref_str(s, &["integrations", "discord", "smallImage"], "status").to_string();
+    let small_mode = pref_str(&shell.settings, &["integrations", "discord", "smallImage"], "status").to_string();
     let mut small_chips = row().gap(7.0);
     for (i, mode) in ["status", "artwork", "none"].iter().enumerate() {
         if ui.clicked(id_at("dc-small-img", i)) {
@@ -227,7 +227,7 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             set_pref(&mut shell.settings, &["integrations", "discord", &format!("button{slot}Text")], json!(v));
             *dirty = true;
         }
-        let cur = pref_str(s, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
+        let cur = pref_str(&shell.settings, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
         let pill = id_at("dc-btn-target", slot as usize);
         if ui.clicked(pill) {
             let pos = BUTTON_TARGETS.iter().position(|(v, _)| *v == cur.as_str()).unwrap_or(0);
