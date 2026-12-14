@@ -1,5 +1,6 @@
 // playback, the song downloads into memory, a decoder thread turns it into samples and the speaker plays them from a ring
 
+pub mod convolver;
 mod decode;
 pub mod eq;
 mod output;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use stream::StreamBuffer;
 
 // half a second of sound queued ahead of the speaker
-const RING_SECONDS: f32 = 0.5;
+const RING_SECONDS: f32 = 3.0;
 
 // how often the default output is checked, so plugging in headphones moves the sound over before anyone notices
 const DEVICE_CHECK: Duration = Duration::from_millis(400);
@@ -87,6 +88,7 @@ pub(crate) struct Shared {
     pub error: Mutex<Option<String>>,
     pub decoded: Mutex<DecodedMeta>,
     pub eq: eq::EqControl,
+    pub conv: Mutex<convolver::ConvSettings>,
 }
 
 impl Default for Shared {
@@ -107,6 +109,7 @@ impl Default for Shared {
             error: Mutex::new(None),
             decoded: Mutex::new(DecodedMeta::default()),
             eq: eq::EqControl::default(),
+            conv: Mutex::new(convolver::ConvSettings::default()),
         }
     }
 }
@@ -296,6 +299,13 @@ impl Player {
     pub fn set_eq(&mut self, settings: eq::EqSettings) {
         self.eq = settings.clone();
         self.shared.eq.set(settings);
+    }
+
+    // the convolver is read by the decoder thread on its next chunk, so a new impulse or mix joins mid-song without a restart
+    pub fn set_convolver(&self, settings: convolver::ConvSettings) {
+        if let Ok(mut s) = self.shared.conv.lock() {
+            *s = settings;
+        }
     }
 
     pub fn set_crossfade(&self, seconds: f32) {
