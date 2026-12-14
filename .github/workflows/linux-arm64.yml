@@ -1,0 +1,76 @@
+name: Linux arm64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - linux-arm64
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev \
+            pkg-config build-essential
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Resolve release version
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' native/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "VERSION=${v:-0.0.0}" >> "$GITHUB_ENV"
+
+      - name: Build Linux arm64 binary
+        working-directory: native
+        run: cargo build --release
+
+      - name: Package Linux arm64 tarball
+        shell: bash
+        run: |
+          pkg_dir="dist/Mochy-${VERSION}-linux-arm64"
+          mkdir -p "$pkg_dir"
+          cp native/target/release/mochy-native "$pkg_dir/mochy"
+          chmod +x "$pkg_dir/mochy"
+          cp native/assets/app-icons/icon.png "$pkg_dir/mochy.png"
+
+          cat > "$pkg_dir/mochy.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=Mochy
+          Comment=Native desktop music player
+          Exec=mochy
+          Icon=mochy
+          Terminal=false
+          Type=Application
+          Categories=AudioVideo;Audio;Music;Player;
+          StartupWMClass=mochy
+          EOF
+
+          tar -C dist -czf "dist/Mochy-${VERSION}-linux-arm64.tar.gz" "Mochy-${VERSION}-linux-arm64"
+          sha256sum "dist/Mochy-${VERSION}-linux-arm64.tar.gz" > "dist/Mochy-${VERSION}-linux-arm64.tar.gz.sha256"
+
+      - name: Upload Linux arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: |
+            dist/Mochy-*-linux-arm64.tar.gz
+            dist/Mochy-*-linux-arm64.tar.gz.sha256
+          if-no-files-found: error
