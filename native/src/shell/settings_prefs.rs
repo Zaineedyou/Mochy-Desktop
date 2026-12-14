@@ -238,21 +238,43 @@ pub(crate) fn set_eq_gains(settings: &mut AppSettings, gains: [f32; 6], preset_i
     set_pref(settings, &["audioLab", "eq", "presetId"], Value::String(preset_id.to_string()));
 }
 
+// fitting a measured curve is the expensive part, so it happens once per distinct string instead of on every settings frame; a curve that does not parse falls back to the bands
+fn curve_bands_cached(curve: &str) -> Option<Vec<Band>> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(String, Vec<Band>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let Ok(mut slot) = cache.lock() else { return None };
+    if let Some((key, bands)) = slot.as_ref() {
+        if key == curve {
+            return Some(bands.clone());
+        }
+    }
+    let bands = crate::audio::eq::parse_graphiceq(curve).map(|pts| crate::audio::eq::curve_bands(&pts));
+    *slot = bands.as_ref().map(|b| (curve.to_string(), b.clone()));
+    bands
+}
+
 // builds the live biquad EqSettings sent straight to the audio player
 pub(crate) fn build_eq_settings(settings: &AppSettings) -> EqSettings {
     let enabled = pref_bool(settings, &["audioLab", "eq", "enabled"], false);
     let auto_preamp = pref_bool(settings, &["audioLab", "eq", "autoPreamp"], true);
     let user_preamp = pref_f32(settings, &["audioLab", "eq", "preamp"], 0.0).clamp(-12.0, 12.0);
-    let gains = eq_gains(settings);
-    let bands: Vec<Band> = (0..6)
-        .map(|i| Band {
-            kind: BandKind::parse(EQ_TYPES[i]),
-            freq: EQ_FREQS[i],
-            gain_db: gains[i],
-            q: if i == 0 || i == 5 { 0.71 } else { 1.41 },
-            enabled: true,
-        })
-        .collect();
+    // a pasted measured curve plays instead of the bands, like bitchord's curve mode
+    let bands: Vec<Band> = match curve_bands_cached(pref_str(settings, &["audioLab", "eq", "curve"], "")) {
+        Some(b) => b,
+        None => {
+            let gains = eq_gains(settings);
+            (0..6)
+                .map(|i| Band {
+                    kind: BandKind::parse(EQ_TYPES[i]),
+                    freq: EQ_FREQS[i],
+                    gain_db: gains[i],
+                    q: if i == 0 || i == 5 { 0.71 } else { 1.41 },
+                    enabled: true,
+                })
+                .collect()
+        }
+    };
     let mut eq = EqSettings { enabled, preamp_db: user_preamp, bands };
     if auto_preamp {
         // drop headroom by peak boost across audible frequencies so loud boosts never clip
@@ -265,6 +287,16 @@ pub(crate) fn build_eq_settings(settings: &AppSettings) -> EqSettings {
         eq.preamp_db = (user_preamp - max_boost).clamp(-18.0, 12.0);
     }
     eq
+}
+
+// the convolver as the decoder reads it: on or off, the impulse file, and how much of it is in the mix
+pub(crate) fn build_conv_settings(settings: &AppSettings) -> crate::audio::convolver::ConvSettings {
+    let path = pref_str(settings, &["audioLab", "conv", "path"], "").trim().to_string();
+    crate::audio::convolver::ConvSettings {
+        enabled: pref_bool(settings, &["audioLab", "conv", "enabled"], false) && !path.is_empty(),
+        path: (!path.is_empty()).then(|| std::path::PathBuf::from(path)),
+        wet: pref_f32(settings, &["audioLab", "conv", "wet"], 0.7).clamp(0.0, 1.0),
+    }
 }
 
 // convenience getters for settings read every frame by Shell / Lyrics / Home

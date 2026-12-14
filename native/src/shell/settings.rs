@@ -60,6 +60,9 @@ pub(crate) struct SettingsUi {
     pub category: Category,
     pub search: String,
     pub audio_lab_sub: Option<&'static str>,
+    // the GraphicEQ text being typed in the equalizer, copied from settings when the page first shows
+    pub eq_curve_draft: String,
+    pub eq_curve_ready: bool,
     pub devices: devices::DevicesUi,
     pub integrations: IntegrationsUi,
     // typing saves a moment after the last key, so each letter isn't a write to disk
@@ -76,6 +79,8 @@ impl Default for SettingsUi {
             category: Category::AudioLab,
             search: String::new(),
             audio_lab_sub: None,
+            eq_curve_draft: String::new(),
+            eq_curve_ready: false,
             devices: devices::DevicesUi::default(),
             integrations: IntegrationsUi::default(),
             save_at: None,
@@ -906,6 +911,10 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     let preamp = pref_f32(&shell.settings, &["audioLab", "eq", "preamp"], 0.0);
     let preset_id = pref_str(&shell.settings, &["audioLab", "eq", "presetId"], "flat").to_string();
     let mut gains = eq_gains(&shell.settings);
+    if !shell.settings_ui.eq_curve_ready {
+        shell.settings_ui.eq_curve_draft = pref_str(&shell.settings, &["audioLab", "eq", "curve"], "").to_string();
+        shell.settings_ui.eq_curve_ready = true;
+    }
 
     let (master_row, flip_master) = toggle_row(ui, id("eq-master"), Some("volume"), "Enable equalizer (alpha)", enabled);
     if flip_master {
@@ -920,6 +929,9 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         if ui.clicked(me) {
             gains = preset.gains;
             set_eq_gains(&mut shell.settings, gains, preset.id);
+            // a preset plays the bands again, so any measured curve steps aside
+            set_pref(&mut shell.settings, &["audioLab", "eq", "curve"], json!(""));
+            shell.settings_ui.eq_curve_draft.clear();
             set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(true));
             *dirty = true;
         }
@@ -970,6 +982,40 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         );
     }
 
+    // a measured response curve pasted as GraphicEQ, fitted into narrow bands and played instead of the sliders, like bitchord's curve mode
+    let curve_pref = pref_str(&shell.settings, &["audioLab", "eq", "curve"], "").to_string();
+    let curve_on = crate::audio::eq::parse_graphiceq(&curve_pref).is_some();
+    let (curve_field, _, _) = text_field(ui, id("eq-curve"), &mut shell.settings_ui.eq_curve_draft, TextFieldOpts { placeholder: "GraphicEQ: 20 -4.0; 25 -3.0; 31 -2.0; …", max_len: 4096, ..TextFieldOpts::default() });
+    let draft_ok = crate::audio::eq::parse_graphiceq(&shell.settings_ui.eq_curve_draft).is_some();
+    if ui.clicked(id("eq-curve-apply")) && draft_ok {
+        let v = shell.settings_ui.eq_curve_draft.trim().to_string();
+        set_pref(&mut shell.settings, &["audioLab", "eq", "curve"], json!(v));
+        *dirty = true;
+    }
+    if ui.clicked(id("eq-curve-clear")) {
+        set_pref(&mut shell.settings, &["audioLab", "eq", "curve"], json!(""));
+        shell.settings_ui.eq_curve_draft.clear();
+        *dirty = true;
+    }
+    let mut curve_card = card_group()
+        .pad(14.0, 14.0, 14.0, 14.0)
+        .gap(10.0)
+        .child(text("Response curve (GraphicEQ)", bold(13.5, TEXT)))
+        .child(curve_field);
+    if !shell.settings_ui.eq_curve_draft.trim().is_empty() && !draft_ok {
+        curve_card = curve_card.child(text("Curve not understood — check the numbers.", font(12.5, Color::hex(0xe5534b))));
+    }
+    curve_card = curve_card.child(
+        row()
+            .gap(8.0)
+            .child(action_pill(ui, id("eq-curve-apply"), "Apply curve", false, true))
+            .child(action_pill(ui, id("eq-curve-clear"), "Clear curve", false, false)),
+    );
+    if curve_on {
+        curve_card = curve_card.child(text("curve playing instead of the bands", font(12.0, TEXT_SECONDARY)));
+    }
+    let bands_note = card_group().child(row().px(14.0).py(12.0).child(text("curve playing instead of the bands", font(12.5, TEXT_SECONDARY))));
+
     let (auto_row, flip_auto) = toggle_row(ui, id("eq-auto-pre"), None, "Auto-preamp", auto_preamp);
     if flip_auto {
         set_pref(&mut shell.settings, &["audioLab", "eq", "autoPreamp"], json!(!auto_preamp));
@@ -989,9 +1035,58 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         set_pref(&mut shell.settings, &["audioLab", "eq", "preamp"], json!(v));
         *dirty = true;
     }
+    // the convolver: an impulse file (wav or sofa) convolved into everything, jamesdsp style
+    let conv_on = pref_bool(&shell.settings, &["audioLab", "conv", "enabled"], false);
+    let (conv_row, conv_flip) = toggle_row(ui, id("conv-on"), Some("volume"), "Convolver", conv_on);
+    if conv_flip {
+        set_pref(&mut shell.settings, &["audioLab", "conv", "enabled"], json!(!conv_on));
+        *dirty = true;
+    }
+    let wet = pref_f32(&shell.settings, &["audioLab", "conv", "wet"], 0.7).clamp(0.0, 1.0);
+    let (wet_row, wet_changed) = slider_row(ui, id("conv-wet"), "Wet mix", format!("{}%", (wet * 100.0).round() as i32), wet, 0.0, 1.0, 0.05);
+    if let Some(v) = wet_changed {
+        set_pref(&mut shell.settings, &["audioLab", "conv", "wet"], json!(v));
+        *dirty = true;
+    }
+    let conv_path = pref_str(&shell.settings, &["audioLab", "conv", "path"], "").to_string();
+    if ui.clicked(id("conv-pick")) {
+        if let Some(p) = crate::system::pick_file_now("Choose impulse response", "Impulse", &["wav", "sofa"]) {
+            set_pref(&mut shell.settings, &["audioLab", "conv", "path"], json!(p.to_string_lossy().into_owned()));
+            set_pref(&mut shell.settings, &["audioLab", "conv", "enabled"], json!(true));
+            *dirty = true;
+        }
+    }
+    if ui.clicked(id("conv-clear")) {
+        set_pref(&mut shell.settings, &["audioLab", "conv", "path"], json!(""));
+        *dirty = true;
+    }
+    let conv_name = if conv_path.is_empty() {
+        "No impulse loaded".to_string()
+    } else {
+        std::path::Path::new(&conv_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| conv_path.clone())
+    };
+    let conv_card = card_group()
+        .child(conv_row)
+        .child(row_divider())
+        .child(wet_row)
+        .child(row_divider())
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(8.0)
+                .align_center()
+                .child(text(conv_name, font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0).lines(1))
+                .child(action_pill(ui, id("conv-pick"), "Choose impulse", false, true))
+                .child(action_pill(ui, id("conv-clear"), "Clear", false, false)),
+        );
+
     if ui.clicked(id("eq-reset")) {
         set_eq_gains(&mut shell.settings, [0.0; 6], "flat");
         set_pref(&mut shell.settings, &["audioLab", "eq", "preamp"], json!(0.0));
+        set_pref(&mut shell.settings, &["audioLab", "eq", "curve"], json!(""));
+        shell.settings_ui.eq_curve_draft.clear();
         *dirty = true;
     }
 
@@ -1002,9 +1097,12 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         .child(card_group().child(master_row))
         .child(presets_row)
         .child(graph.margin(0.0, 0.0, 12.0, 0.0))
-        .child(bands_card)
+        .child(curve_card.margin(0.0, 0.0, 12.0, 0.0))
+        .child(if curve_on { bands_note } else { bands_card })
         .child(section_title("Headroom"))
         .child(card_group().child(auto_row).child(row_divider()).child(pre_row))
+        .child(section_title("Convolver"))
+        .child(conv_card)
         .child(row().margin(12.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("eq-reset"), "Reset to Flat", false, false)))
 }
 
