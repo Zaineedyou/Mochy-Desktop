@@ -765,7 +765,7 @@ fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked:
     if since < 0.5 {
         ui.keep_moving();
     }
-    let mut dots = row().gap(14.0).offset(shake, 0.0);
+    let mut dots = row().id(id("pin-input")).gap(14.0).offset(shake, 0.0);
     for i in 0..PASSCODE_LENGTH {
         let on = ui.anim(sub(id("pin-dot"), i as u64), if i < filled { 1.0 } else { 0.0 }, 0.18, Curve::Ios);
         dots = dots.child(div().size(14.0, 14.0).radius(7.0).stroke(1.5, Color::WHITE.with_alpha(0.6)).child(div().size(14.0, 14.0).radius(7.0).bg(Color::WHITE).scale(on).opacity(on)));
