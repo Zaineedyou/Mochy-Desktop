@@ -1007,7 +1007,7 @@ impl Running {
         }
         if wanted {
             let scale = window.scale_factor();
-            let area = self.ui.focused_id().and_then(|id| self.ui.rect(id)).map(|r| {
+            let area = self.ui.focused_id().and_then(|id| self.ui.visible_rect(id)).map(|r| {
                 (
                     (r.x as f64 * scale) as i32,
                     (r.y as f64 * scale) as i32,

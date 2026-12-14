@@ -537,6 +537,11 @@ impl Ui {
         self.hits.iter().rev().find(|h| h.id == id).map(|h| h.full)
     }
 
+    // the part of that box actually on screen last frame, after clipping and scrolling
+    pub fn visible_rect(&self, id: Id) -> Option<Rect> {
+        self.hits.iter().rev().find(|h| h.id == id).map(|h| h.rect)
+    }
+
     // whether the pointer sits anywhere inside this box's visible rect, even over its children
     pub fn pointer_in(&self, id: Id) -> bool {
         let Some((x, y)) = self.input.pointer else { return false };
