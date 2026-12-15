@@ -281,8 +281,6 @@ struct Running {
     lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
-    // the last ime cursor rectangle told to the window, so a steady frame does not keep re-sending it
-    ime_area: Option<(i32, i32, i32, i32)>,
     blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
@@ -820,7 +818,6 @@ impl Running {
             fling: None,
             lift_pointer: false,
             keyboard_up: false,
-            ime_area: None,
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
@@ -1001,28 +998,15 @@ impl Running {
         if wanted != self.keyboard_up {
             self.keyboard_up = wanted;
             window.set_ime_allowed(wanted);
-            if !wanted {
-                self.ime_area = None;
-            }
         }
         if wanted {
             let scale = window.scale_factor();
-            let area = self.ui.focused_id().and_then(|id| self.ui.visible_rect(id)).map(|r| {
-                (
-                    (r.x as f64 * scale) as i32,
-                    (r.y as f64 * scale) as i32,
-                    (r.w as f64 * scale) as i32,
-                    (r.h as f64 * scale) as i32,
-                )
-            });
-            if let Some(area) = area {
-                if self.ime_area != Some(area) {
-                    self.ime_area = Some(area);
-                    window.set_ime_cursor_area(
-                        PhysicalPosition::new(area.0 as f64, area.1 as f64),
-                        PhysicalSize::new(area.2.max(1) as f64, area.3.max(1) as f64),
-                    );
-                }
+            // reported every frame, like egui's winit ime: a rectangle sent once before the compositor applied the enable can be lost, and a field in a scrolling page keeps moving under it anyway
+            if let Some(r) = self.ui.focused_id().and_then(|id| self.ui.visible_rect(id)) {
+                window.set_ime_cursor_area(
+                    PhysicalPosition::new(r.x as f64 * scale, r.y as f64 * scale),
+                    PhysicalSize::new((r.w as f64 * scale).max(1.0), (r.h as f64 * scale).max(1.0)),
+                );
             }
         }
     }
