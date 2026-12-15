@@ -20,15 +20,13 @@ const DC_CARD: Color = Color::hex(0x111214);
 const DC_TEXT: Color = Color::hex(0xdbdee1);
 const DC_MUTED: Color = Color::hex(0xb5bac1);
 const DC_BUTTON: Color = Color::hex(0x4e5058);
-// where the two profile buttons can open, value and label
-const BUTTON_TARGETS: [(&str, &str); 7] = [
-    ("youtube_music", "YouTube Music"),
-    ("youtube", "YouTube"),
-    ("spotify", "Spotify"),
-    ("apple", "Apple Music"),
-    ("tidal", "Tidal"),
-    ("mochy", "Mochy"),
-    ("none", "None"),
+// where the two profile buttons can open, the android app's targets by enum name and label
+const BUTTON_TARGETS: [(&str, &str); 5] = [
+    ("YOUTUBE_MUSIC", "YouTube Music"),
+    ("SPOTIFY", "Spotify"),
+    ("APPLE_MUSIC", "Apple Music"),
+    ("TIDAL", "Tidal"),
+    ("MOCHY", "Mochy on GitHub"),
 ];
 
 // the text being typed on these pages, copied from settings when a page opens and written back as it changes
@@ -41,6 +39,8 @@ pub(crate) struct IntegrationsUi {
     state: String,
     large_text: String,
     small_text: String,
+    large_custom: String,
+    small_custom: String,
     btn1_text: String,
     btn2_text: String,
     client_id: String,
@@ -85,10 +85,12 @@ fn load_fields(shell: &mut Shell) {
     f.name = pref_str(&shell.settings, &["integrations", "discord", "name"], "{artist} on {app}").to_string();
     f.details = pref_str(&shell.settings, &["integrations", "discord", "details"], "{name}").to_string();
     f.state = pref_str(&shell.settings, &["integrations", "discord", "state"], "{artist}").to_string();
-    f.large_text = pref_str(&shell.settings, &["integrations", "discord", "largeText"], "{album}").to_string();
+    f.large_text = pref_str(&shell.settings, &["integrations", "discord", "largeText"], "").to_string();
     f.small_text = pref_str(&shell.settings, &["integrations", "discord", "smallText"], "{quality}").to_string();
-    f.btn1_text = pref_str(&shell.settings, &["integrations", "discord", "button1Text"], "").to_string();
-    f.btn2_text = pref_str(&shell.settings, &["integrations", "discord", "button2Text"], "").to_string();
+    f.large_custom = pref_str(&shell.settings, &["integrations", "discord", "largeCustomImage"], "").to_string();
+    f.small_custom = pref_str(&shell.settings, &["integrations", "discord", "smallCustomImage"], "").to_string();
+    f.btn1_text = pref_str(&shell.settings, &["integrations", "discord", "button1Text"], "See on YouTube Music").to_string();
+    f.btn2_text = pref_str(&shell.settings, &["integrations", "discord", "button2Text"], "Open Mochy").to_string();
     f.client_id = pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").to_string();
     f.lb_token = pref_str(&shell.settings, &["integrations", "listenbrainz", "token"], "").to_string();
     f.lfm_key = pref_str(&shell.settings, &["integrations", "lastfm", "key"], "").to_string();
@@ -207,27 +209,100 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         *dirty = true;
     }
 
-    let small_mode = pref_str(&shell.settings, &["integrations", "discord", "smallImage"], "status").to_string();
-    let mut small_chips = row().gap(7.0);
-    for (i, mode) in ["status", "artwork", "none"].iter().enumerate() {
-        if ui.clicked(id_at("dc-small-img", i)) {
-            set_pref(&mut shell.settings, &["integrations", "discord", "smallImage"], json!(mode));
+    // what each picture slot shows, tapped to cycle through the android app's choices
+    let large_options: [(&str, &str); 7] = [("ARTWORK", "Music artwork"), ("ARTIST", "Artist artwork"), ("APP_LOGO", "Mochy logo"), ("CUSTOM", "Your own picture"), ("SPOTIFY_CANVAS", "Spotify Canvas"), ("APPLE_COVER", "Apple Music Animated Cover"), ("CANVAS_OR_APPLE", "Spotify Canvas or Apple Music Animated Cover")];
+    let small_options: [(&str, &str); 11] = [("OFF", "Turn it off"), ("PLAYBACK_STATUS", "Playback status"), ("ARTWORK", "Music artwork"), ("ARTIST", "Artist artwork"), ("APP_LOGO", "Mochy logo"), ("SPINNING_ARTIST", "Rotating artist artwork"), ("SPINNING_ARTWORK", "Rotating music artwork"), ("CUSTOM", "Your own picture"), ("SPOTIFY_CANVAS", "Spotify Canvas"), ("APPLE_COVER", "Apple Music Animated Cover"), ("CANVAS_OR_APPLE", "Spotify Canvas or Apple Music Animated Cover")];
+    let large_mode = pref_str(&shell.settings, &["integrations", "discord", "largeImage"], "ARTWORK").to_string();
+    if ui.clicked(id("dc-large-mode")) {
+        let pos = large_options.iter().position(|(v, _)| *v == large_mode.as_str()).unwrap_or(0);
+        set_pref(&mut shell.settings, &["integrations", "discord", "largeImage"], json!(large_options[(pos + 1) % large_options.len()].0));
+        *dirty = true;
+    }
+    let large_label = large_options.iter().find(|(v, _)| *v == large_mode.as_str()).map(|(_, l)| *l).unwrap_or("Music artwork");
+    let mut large_card = card_group().pad(14.0, 14.0, 14.0, 14.0).child(row().w_full().gap(8.0).align_center().child(text("Picture", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("dc-large-mode"), large_label, false, false)));
+    if large_mode == "CUSTOM" {
+        let (field, changed, _) = text_field(ui, id("dc-large-custom"), &mut shell.settings_ui.integrations.large_custom, TextFieldOpts { placeholder: "Image URL", max_len: 512, ..TextFieldOpts::default() });
+        if changed {
+            let v = shell.settings_ui.integrations.large_custom.clone();
+            set_pref(&mut shell.settings, &["integrations", "discord", "largeCustomImage"], json!(v));
             *dirty = true;
         }
-        small_chips = small_chips.child(chip(ui, id_at("dc-small-img", i), ["Status", "Artwork", "None"][i], *mode == small_mode.as_str()));
+        large_card = large_card.child(field);
     }
+    let small_mode = pref_str(&shell.settings, &["integrations", "discord", "smallImage"], "PLAYBACK_STATUS").to_string();
+    if ui.clicked(id("dc-small-mode")) {
+        let pos = small_options.iter().position(|(v, _)| *v == small_mode.as_str()).unwrap_or(1);
+        set_pref(&mut shell.settings, &["integrations", "discord", "smallImage"], json!(small_options[(pos + 1) % small_options.len()].0));
+        *dirty = true;
+    }
+    let small_label = small_options.iter().find(|(v, _)| *v == small_mode.as_str()).map(|(_, l)| *l).unwrap_or("Playback status");
+    let mut small_card = card_group().pad(14.0, 14.0, 14.0, 14.0).child(row().w_full().gap(8.0).align_center().child(text("Picture", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("dc-small-mode"), small_label, false, false)));
+    if small_mode == "CUSTOM" {
+        let (field, changed, _) = text_field(ui, id("dc-small-custom"), &mut shell.settings_ui.integrations.small_custom, TextFieldOpts { placeholder: "Image URL", max_len: 512, ..TextFieldOpts::default() });
+        if changed {
+            let v = shell.settings_ui.integrations.small_custom.clone();
+            set_pref(&mut shell.settings, &["integrations", "discord", "smallCustomImage"], json!(v));
+            *dirty = true;
+        }
+        small_card = small_card.child(field);
+    }
+    // turn time and frame rate for the rotating pictures, shown when one is picked
+    let spin_card = if large_mode.starts_with("SPINNING") || small_mode.starts_with("SPINNING") {
+        let secs = pref_f32(&shell.settings, &["integrations", "discord", "spinSeconds"], 8.0).clamp(2.0, 20.0);
+        let (r_secs, secs_changed) = slider_row(ui, id("dc-spin-secs"), "Turn time", format!("{}s", secs.round() as i32), secs, 2.0, 20.0, 1.0);
+        if let Some(v) = secs_changed {
+            set_pref(&mut shell.settings, &["integrations", "discord", "spinSeconds"], json!(v.round()));
+            *dirty = true;
+        }
+        let fps_steps = [10, 12, 14, 17, 20, 25, 33, 50];
+        let spin_fps = pref_f32(&shell.settings, &["integrations", "discord", "spinFps"], 25.0) as i32;
+        if ui.clicked(id("dc-spin-fps")) {
+            let pos = fps_steps.iter().position(|&f| f == spin_fps).unwrap_or(5);
+            set_pref(&mut shell.settings, &["integrations", "discord", "spinFps"], json!(fps_steps[(pos + 1) % fps_steps.len()]));
+            *dirty = true;
+        }
+        Some(card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(r_secs).child(row().w_full().gap(8.0).align_center().child(text("Frames per second", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("dc-spin-fps"), format!("{spin_fps} fps"), false, false))))
+    } else {
+        None
+    };
+    // gif frame rate and size for the canvas pictures, shown when one is picked
+    let canvas_card = if ["SPOTIFY_CANVAS", "APPLE_COVER", "CANVAS_OR_APPLE"].iter().any(|m| *m == large_mode.as_str() || *m == small_mode.as_str()) {
+        let fps_steps = [10, 15, 20, 24, 30, 40, 50];
+        let canvas_fps = pref_f32(&shell.settings, &["integrations", "discord", "canvasFps"], 30.0) as i32;
+        if ui.clicked(id("dc-canvas-fps")) {
+            let pos = fps_steps.iter().position(|&f| f == canvas_fps).unwrap_or(4);
+            set_pref(&mut shell.settings, &["integrations", "discord", "canvasFps"], json!(fps_steps[(pos + 1) % fps_steps.len()]));
+            *dirty = true;
+        }
+        let size_steps = [96, 128, 160, 192, 240];
+        let canvas_size = pref_f32(&shell.settings, &["integrations", "discord", "canvasSize"], 128.0) as i32;
+        if ui.clicked(id("dc-canvas-size")) {
+            let pos = size_steps.iter().position(|&f| f == canvas_size).unwrap_or(1);
+            set_pref(&mut shell.settings, &["integrations", "discord", "canvasSize"], json!(size_steps[(pos + 1) % size_steps.len()]));
+            *dirty = true;
+        }
+        Some(
+            card_group()
+                .pad(14.0, 14.0, 14.0, 14.0)
+                .gap(10.0)
+                .child(row().w_full().gap(8.0).align_center().child(text("Canvas frames per second", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("dc-canvas-fps"), format!("{canvas_fps} fps"), false, false)))
+                .child(row().w_full().gap(8.0).align_center().child(text("Canvas size", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("dc-canvas-size"), format!("{canvas_size} px"), false, false))),
+        )
+    } else {
+        None
+    };
 
     // the two buttons friends can press, each a label and where it opens
     let mut button_rows = col().gap(10.0);
     for slot in 1..=2u32 {
         let text_value = if slot == 1 { &mut shell.settings_ui.integrations.btn1_text } else { &mut shell.settings_ui.integrations.btn2_text };
-        let (field, changed, _) = text_field(ui, id_at("dc-btn-text", slot as usize), text_value, TextFieldOpts { placeholder: if slot == 1 { "Listen on YouTube Music" } else { "Get Mochy" }, max_len: 32, ..TextFieldOpts::default() });
+        let (field, changed, _) = text_field(ui, id_at("dc-btn-text", slot as usize), text_value, TextFieldOpts { placeholder: if slot == 1 { "See on YouTube Music" } else { "Open Mochy" }, max_len: 32, ..TextFieldOpts::default() });
         if changed {
             let v = text_value.clone();
             set_pref(&mut shell.settings, &["integrations", "discord", &format!("button{slot}Text")], json!(v));
             *dirty = true;
         }
-        let cur = pref_str(&shell.settings, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
+        let cur = pref_str(&shell.settings, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "YOUTUBE_MUSIC" } else { "MOCHY" }).to_string();
         let pill = id_at("dc-btn-target", slot as usize);
         if ui.clicked(pill) {
             let pos = BUTTON_TARGETS.iter().position(|(v, _)| *v == cur.as_str()).unwrap_or(0);
@@ -292,8 +367,12 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         .child(card_group().margin(10.0, 0.0, 0.0, 0.0).child(r_refresh))
         .child(section_title("Lines"))
         .child(lines)
+        .child(section_title("Large image"))
+        .child(large_card)
         .child(section_title("Small image"))
-        .child(small_chips)
+        .child(small_card)
+        .child_opt(spin_card)
+        .child_opt(canvas_card)
         .child(section_title("Buttons"))
         .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(button_rows))
         .child(section_title("Discord app"))

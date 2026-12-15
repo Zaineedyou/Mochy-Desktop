@@ -142,10 +142,9 @@ impl Integrations {
 const LOGO_URL: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/assets/discord/v1/mochy.png";
 const STATUS_BASE: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/assets/discord/v1";
 
-// the spinning playback badge the android app shows in the small slot, 21 frames at 25fps picked by the clock
-fn status_image(playing: bool) -> String {
-    let frame = ((unix_ms() / 40) as usize) % 21;
-    format!("{STATUS_BASE}/status_{}_{frame:02}.png", if playing { "playing" } else { "paused" })
+// the playback badge the android app shows in the small slot: 21 frames round the ring by song progress, fetched from the same repo assets
+fn status_image(playing: bool, step: i32) -> String {
+    format!("{STATUS_BASE}/status_{}_{step:02}.png", if playing { "playing" } else { "paused" })
 }
 
 // what {quality} stands for: a local file's format, a paired device, or nothing known for a stream
@@ -168,47 +167,65 @@ fn escape_query(s: &str) -> String {
     out
 }
 
-// the page a button opens for a song: the song itself where mochy knows it, a search otherwise
+// the page a button opens for a song: the song itself where mochy knows it, a search otherwise (the android app's targets, by their enum names)
 fn button_link(target: &str, song: &SongItem) -> Option<String> {
     let is_yt = song.source.is_none();
     let query = escape_query(format!("{} {}", song.title, song.artist_names()).trim());
     Some(match target {
-        "youtube_music" => {
+        "YOUTUBE_MUSIC" => {
             if is_yt {
                 format!("https://music.youtube.com/watch?v={}", song.id)
             } else {
                 format!("https://music.youtube.com/search?q={query}")
             }
         }
-        "youtube" => {
-            if is_yt {
-                format!("https://www.youtube.com/watch?v={}", song.id)
-            } else {
-                format!("https://www.youtube.com/results?search_query={query}")
-            }
-        }
-        "spotify" => format!("https://open.spotify.com/search/{query}"),
-        "apple" => format!("https://music.apple.com/search?term={query}"),
-        "tidal" => format!("https://listen.tidal.com/search?q={query}"),
-        "mochy" => GITHUB_URL.to_string(),
+        "SPOTIFY" => format!("https://open.spotify.com/search/{query}"),
+        "APPLE_MUSIC" => format!("https://music.apple.com/search?term={query}"),
+        "TIDAL" => format!("https://listen.tidal.com/search?q={query}"),
+        "MOCHY" => GITHUB_URL.to_string(),
         _ => return None,
     })
 }
 
+// one profile button: its label line (empty hides it) and where it opens, with the android defaults
 fn discord_button(settings: &AppSettings, slot: u32, song: &SongItem, artist: &str, album: &str, quality: &str) -> Option<(String, String)> {
-    let target = pref_str(settings, &["integrations", "discord", &format!("button{slot}Target")], if slot == 1 { "youtube_music" } else { "mochy" }).to_string();
-    if target == "none" {
-        return None;
-    }
+    let (def_text, def_target) = if slot == 1 { ("See on YouTube Music", "YOUTUBE_MUSIC") } else { ("Open Mochy", "MOCHY") };
+    let target = pref_str(settings, &["integrations", "discord", &format!("button{slot}Target")], def_target).to_string();
     let url = button_link(&target, song)?;
-    let own = pref_str(settings, &["integrations", "discord", &format!("button{slot}Text")], "").trim().to_string();
-    let label = if own.is_empty() {
-        if slot == 1 { "Listen on YouTube Music" } else { "Get Mochy" }.to_string()
-    } else {
-        own
-    };
-    let label = line(&fill(&label, &song.title, artist, album, quality), 32)?;
+    let own = pref_str(settings, &["integrations", "discord", &format!("button{slot}Text")], def_text);
+    let label = line(&fill(own, &song.title, artist, album, quality), 32)?;
     Some((label, url))
+}
+
+// a web picture as discord fetches it; anything else (a local file) cannot be fetched from here
+fn still(url: Option<&str>) -> Option<String> {
+    url.filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(|u| u.to_string())
+}
+
+// what the big picture shows, the android pick() with its fallbacks: artwork, logo, or the custom URL; artist pictures, the spinning gif and the canvas gif have no upload path on the desktop ipc, so they show their still fallback exactly as the android app does until its gif is ready
+fn pick_large(settings: &AppSettings, song: &SongItem) -> Option<String> {
+    let artwork = still(Some(song.thumbnail.trim()));
+    match pref_str(settings, &["integrations", "discord", "largeImage"], "ARTWORK") {
+        "OFF" => None,
+        "APP_LOGO" => Some(LOGO_URL.to_string()),
+        "CUSTOM" => still(Some(pref_str(settings, &["integrations", "discord", "largeCustomImage"], ""))).or_else(|| Some(LOGO_URL.to_string())),
+        _ => artwork.or_else(|| Some(LOGO_URL.to_string())),
+    }
+}
+
+// what the small picture shows: by default the playback badge whose ring step follows the song's progress, round(20 * progress)
+fn pick_small(settings: &AppSettings, song: &SongItem, playing: bool, position: f64, duration: f64) -> Option<String> {
+    let artwork = still(Some(song.thumbnail.trim()));
+    match pref_str(settings, &["integrations", "discord", "smallImage"], "PLAYBACK_STATUS") {
+        "OFF" => None,
+        "APP_LOGO" => Some(LOGO_URL.to_string()),
+        "CUSTOM" => still(Some(pref_str(settings, &["integrations", "discord", "smallCustomImage"], ""))),
+        "ARTWORK" | "ARTIST" | "SPINNING_ARTWORK" | "SPINNING_ARTIST" | "SPOTIFY_CANVAS" | "APPLE_COVER" | "CANVAS_OR_APPLE" => artwork,
+        _ => {
+            let step = if duration > 0.0 { ((position / duration) * 20.0).round().clamp(0.0, 20.0) as i32 } else { 0 };
+            Some(status_image(playing, step))
+        }
+    }
 }
 
 // discord's status for a song, the same one the settings page previews
@@ -233,22 +250,16 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
             }
         }
     }
-    let cover = song.thumbnail.trim();
-    let cover_url = cover.starts_with("https://").then(|| cover.to_string());
-    let small_image = match pref_str(settings, &["integrations", "discord", "smallImage"], "status") {
-        "none" => None,
-        "artwork" => cover_url.clone(),
-        _ => Some(status_image(playing)),
-    };
     Activity {
         kind: if listening { 2 } else { 0 },
-        name: text("name", "{artist} on {app}", 128),
+        // the android build falls back to the app name when the name line is emptied
+        name: text("name", "{artist} on {app}", 128).or_else(|| Some("Mochy".to_string())),
         details: text("details", "{name}", 128),
         state: text("state", "{artist}", 128),
         details_url: song.source.is_none().then(|| format!("https://music.youtube.com/watch?v={}", song.id)),
-        large_image: cover_url.or_else(|| Some(LOGO_URL.to_string())),
-        large_text: text("largeText", "{album}", 128),
-        small_image,
+        large_image: pick_large(settings, song),
+        large_text: text("largeText", "", 128),
+        small_image: pick_small(settings, song, playing, position, length),
         small_text: text("smallText", "{quality}", 128),
         start_ms,
         end_ms,
