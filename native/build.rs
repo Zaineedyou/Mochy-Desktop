@@ -1,5 +1,21 @@
 // gives the windows program its icon and name, the mac takes them from the app bundle and linux from the .desktop file
 fn main() {
+    // the convolver engine: libjamesdsp's C convolver, copied under third_party/jamesdsp
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        cc::Build::new()
+            .files([
+                "third_party/jamesdsp/Effects/eel2/numericSys/FFTConvolver.c",
+                "third_party/jamesdsp/Effects/eel2/numericSys/codelet.c",
+                "third_party/jamesdsp/Effects/eel2/cpthread.c",
+                "third_party/jamesdsp/Effects/convolver1D.c",
+                "third_party/jamesdsp/generalDSP/TwoStageFFTConvolver.c",
+                "third_party/jamesdsp/jdsp_shim.c",
+            ])
+            .include("third_party/jamesdsp")
+            .opt_level(3)
+            .compile("jamesdsp");
+    }
+    println!("cargo:rerun-if-changed=third_party/jamesdsp");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/app-icons/icon.ico");
     #[cfg(windows)]

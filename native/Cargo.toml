@@ -72,6 +72,9 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
+[build-dependencies]
+cc = "1"
+
 [target.'cfg(windows)'.build-dependencies]
 # the exe's icon in explorer and the taskbar
 winresource = { version = "0.1", default-features = false }

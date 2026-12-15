@@ -385,7 +385,7 @@ fn apply_conv(conv: &mut Option<Convolver>, conv_key: &mut String, shared: &Shar
     let key = format!("{}@{rate}#{}", path.display(), settings.mode);
     if *conv_key != key {
         *conv_key = key.clone();
-        *conv = load_ir(&path, rate, settings.mode).map(|ir| Convolver::new(ir, settings.wet, key));
+        *conv = load_ir(&path, rate, settings.mode).map(|ir| Convolver::new(ir, rate, settings.wet, key));
         if conv.is_none() {
             crate::diag::log(&format!("convolver: could not load impulse {}", path.display()));
         }
