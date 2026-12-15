@@ -471,6 +471,17 @@ impl ApplicationHandler for App {
                 } else {
                     if down {
                         r.ime_press = true;
+                        if let Some((x, y)) = pointer {
+                            if let Some(rect) = r.ui.text_field_at(x, y) {
+                                let s = window.scale_factor();
+                                window.set_ime_allowed(true);
+                                window.set_ime_cursor_area(
+                                    PhysicalPosition::new(rect.x as f64 * s, rect.y as f64 * s),
+                                    PhysicalSize::new((rect.w as f64 * s).max(1.0), (rect.h as f64 * s).max(1.0)),
+                                );
+                                r.keyboard_up = true;
+                            }
+                        }
                     }
                     r.ui.input.button(down);
                 }
@@ -928,6 +939,18 @@ impl Running {
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
                 self.ime_press = true;
+                // arm the ime right here, on the down event and last frame's boxes: the compositor checks the tap at release, before touch focus (which lands at release) could ever enable it, so a first tap on a fresh field needs the rectangle already committed by then
+                if let Some(r) = self.ui.text_field_at(at.0, at.1) {
+                    if let Some(window) = self.window.clone() {
+                        let s = window.scale_factor();
+                        window.set_ime_allowed(true);
+                        window.set_ime_cursor_area(
+                            PhysicalPosition::new(r.x as f64 * s, r.y as f64 * s),
+                            PhysicalSize::new((r.w as f64 * s).max(1.0), (r.h as f64 * s).max(1.0)),
+                        );
+                        self.keyboard_up = true;
+                    }
+                }
             }
             TouchPhase::Moved => {
                 let Some(finger) = self.finger.as_mut().filter(|f| f.id == touch.id) else { return };

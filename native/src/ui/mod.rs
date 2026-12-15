@@ -557,6 +557,11 @@ impl Ui {
         self.hits.iter().rev().find(|h| h.id == id).map(|h| h.rect)
     }
 
+    // the text field under a point in last frame's boxes, so a press can arm the ime before the next frame redraws
+    pub fn text_field_at(&self, x: f32, y: f32) -> Option<Rect> {
+        self.hits.iter().rev().find(|h| self.text_ids.contains(&h.id) && h.rect.contains(x, y)).map(|h| h.rect)
+    }
+
     // whether the pointer sits anywhere inside this box's visible rect, even over its children
     pub fn pointer_in(&self, id: Id) -> bool {
         let Some((x, y)) = self.input.pointer else { return false };
