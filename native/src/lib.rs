@@ -500,14 +500,12 @@ impl ApplicationHandler for App {
             WindowEvent::Touch(touch) => r.touch(touch, scale),
             WindowEvent::ModifiersChanged(m) => r.modifiers = m.state(),
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
-                crate::diag::log(&format!("ime commit {text:?} focus={:?}", r.ui.focused_id()));
                 if r.ui.has_focus() && !text.is_empty() {
                     r.ui.input.typed.push_str(&text);
                     r.dirty = true;
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                crate::diag::log(&format!("key {:?} text={:?} focus={} cmd={} alt={}", event.logical_key, event.text, r.ui.has_focus(), r.modifiers.control_key(), r.modifiers.alt_key()));
                 // f11 on desktop and ctrl+cmd+f on mac toggle real os fullscreen even while typing in a field
                 if !event.repeat && !system::MOBILE {
                     let toggle_fs = match &event.logical_key {
@@ -581,6 +579,36 @@ impl ApplicationHandler for App {
                             if r.shell.shortcut(",", true, r.modifiers.alt_key()) {
                                 r.dirty = true;
                             }
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowLeft) => {
+                            r.ui.input.cursor_delta -= 1;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowRight) => {
+                            r.ui.input.cursor_delta += 1;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::Home) => {
+                            r.ui.input.cursor_home = true;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::End) => {
+                            r.ui.input.cursor_end = true;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::PageUp) => {
+                            r.ui.input.scrolled(0.0, -400.0, false);
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::PageDown) => {
+                            r.ui.input.scrolled(0.0, 400.0, false);
+                            r.dirty = true;
                             return;
                         }
                         _ => {}

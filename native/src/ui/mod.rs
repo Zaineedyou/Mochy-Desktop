@@ -121,6 +121,8 @@ pub struct Ui {
     focused: Option<Id>,
     // every text field drawn this frame, so a press can arm the ime for the one under the pointer before the tap ends
     text_ids: Vec<Id>,
+    // each field's cursor position in characters, remembered while it stays focused
+    cursors: HashMap<Id, usize>,
     selected_text: Option<Id>,
     // what a right click landed on this frame
     context: Option<Id>,
@@ -166,6 +168,7 @@ impl Ui {
             clicked: None,
             focused: None,
             text_ids: Vec::new(),
+            cursors: HashMap::new(),
             selected_text: None,
             context: None,
             swipe: 0.0,
@@ -429,21 +432,55 @@ impl Ui {
             }
         }
 
+        // cursor movement (arrow keys and the compositor key bar): char-wise, home and end jump, any move drops a selection
+        let mut cursor = self.cursors.get(&id).copied().unwrap_or_else(|| value.chars().count()).min(value.chars().count());
+        if self.input.cursor_home {
+            cursor = 0;
+        }
+        if self.input.cursor_end {
+            cursor = value.chars().count();
+        }
+        if self.input.cursor_delta != 0 {
+            cursor = (cursor as i32 + self.input.cursor_delta).clamp(0, value.chars().count() as i32) as usize;
+        }
+        if self.input.cursor_delta != 0 || self.input.cursor_home || self.input.cursor_end {
+            selected = None;
+            self.selected_text = None;
+        }
+        let byte_at = |v: &String, n: usize| v.char_indices().nth(n).map(|(b, _)| b).unwrap_or_else(|| v.len());
         if self.input.backspace {
-            let edited = backspaced_text(value, selected.clone());
-            if edited != *value {
-                *value = edited;
-                changed = true;
+            if let Some(range) = selected.clone() {
+                let start_chars = value[..range.start.min(value.len())].chars().count();
+                let edited = backspaced_text(value, selected.clone());
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                    cursor = start_chars;
+                }
                 selected = None;
                 self.selected_text = None;
+            } else if cursor > 0 {
+                let from = byte_at(value, cursor - 1);
+                let to = byte_at(value, cursor);
+                let edited = apply_text_edit(value, Some(from..to), "", usize::MAX, false);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                    cursor -= 1;
+                }
             }
         }
         if !self.input.typed.is_empty() {
             let typed = std::mem::take(&mut self.input.typed);
-            crate::diag::log(&format!("edit_text typed {typed:?} into {value:?} focused={:?}", self.focused));
-            let edited = apply_text_edit(value, selected.clone(), &typed, max_len, digits_only);
+            let range = selected.clone().unwrap_or_else(|| {
+                let b = byte_at(value, cursor);
+                b..b
+            });
+            let before = value[..range.start.min(value.len())].chars().count();
+            let edited = apply_text_edit(value, Some(range), &typed, max_len, digits_only);
             changed |= edited != *value;
             *value = edited;
+            cursor = (before + typed.chars().count()).min(value.chars().count());
             if selected.is_some() {
                 selected = None;
                 self.selected_text = None;
@@ -451,14 +488,21 @@ impl Ui {
         }
         if self.input.paste {
             if let Some(text) = crate::system::paste_text() {
-                let edited = apply_text_edit(value, selected.clone(), &text, max_len, digits_only);
+                let range = selected.clone().unwrap_or_else(|| {
+                    let b = byte_at(value, cursor);
+                    b..b
+                });
+                let before = value[..range.start.min(value.len())].chars().count();
+                let edited = apply_text_edit(value, Some(range), &text, max_len, digits_only);
                 changed |= edited != *value;
                 *value = edited;
+                cursor = (before + text.chars().count()).min(value.chars().count());
                 if selected.is_some() {
                     self.selected_text = None;
                 }
             }
         }
+        self.cursors.insert(id, cursor.min(value.chars().count()));
         let submitted = self.input.enter;
         (changed, submitted)
     }

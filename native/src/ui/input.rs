@@ -31,6 +31,10 @@ pub struct Input {
     pub select_all: bool,
     pub copy: bool,
     pub cut: bool,
+    // cursor movement for the focused field, in characters from the arrow keys and the compositor key bar
+    pub cursor_delta: i32,
+    pub cursor_home: bool,
+    pub cursor_end: bool,
 }
 
 impl Input {
@@ -95,5 +99,8 @@ impl Input {
         self.select_all = false;
         self.copy = false;
         self.cut = false;
+        self.cursor_delta = 0;
+        self.cursor_home = false;
+        self.cursor_end = false;
     }
 }
