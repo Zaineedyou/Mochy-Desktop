@@ -640,6 +640,16 @@ impl ApplicationHandler for App {
                             r.dirty = true;
                             return;
                         }
+                        // the key bar's clipboard keys are ctrl+insert and shift+insert, like terminals everywhere
+                        Key::Named(NamedKey::Insert) => {
+                            if cmd {
+                                r.ui.input.copy = true;
+                            } else if r.modifiers.shift_key() {
+                                r.ui.input.paste = true;
+                            }
+                            r.dirty = true;
+                            return;
+                        }
                         _ => {}
                     }
                     if !cmd && !r.modifiers.alt_key() {
