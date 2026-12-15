@@ -166,8 +166,14 @@ fn load_wav(path: &Path) -> Option<(Vec<f32>, Vec<f32>, u32)> {
             }
             n => {
                 for frame in scratch.chunks(n) {
-                    left.push(frame[0]);
-                    right.push(frame[1]);
+                    if n >= 4 {
+                        // a quad impulse folds front and rear per side, like jamesdsp's 2x4x2 downmix, instead of losing the rear pair
+                        left.push(frame[0] + frame[2]);
+                        right.push(frame[1] + frame[3]);
+                    } else {
+                        left.push(frame[0]);
+                        right.push(frame[1]);
+                    }
                 }
             }
         }
