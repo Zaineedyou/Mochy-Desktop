@@ -936,21 +936,26 @@ impl Running {
         match touch.phase {
             TouchPhase::Started if self.finger.is_none() => {
                 // a finger landing on a gliding list just stops it, the way ios does, instead of tapping what's under it
-                let caught = self.fling.take().is_some();
+                let text_hit = self.ui.text_field_id_at(at.0, at.1);
+                // a landing on a text field is a tap to focus it, not a scroll to catch: focus it now, because touch focus otherwise only lands at release and a caught scroll eats that release entirely, leaving the keyboard up with no field focused to type into
+                let caught = self.fling.take().is_some() && text_hit.is_none();
                 self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false });
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
                 self.ime_press = true;
                 // arm the ime right here, on the down event and last frame's boxes: the compositor checks the tap at release, before touch focus (which lands at release) could ever enable it, so a first tap on a fresh field needs the rectangle already committed by then
-                if let Some(r) = self.ui.text_field_at(at.0, at.1) {
-                    if let Some(window) = self.window.clone() {
-                        let s = window.scale_factor();
-                        window.set_ime_allowed(true);
-                        window.set_ime_cursor_area(
-                            PhysicalPosition::new(r.x as f64 * s, r.y as f64 * s),
-                            PhysicalSize::new((r.w as f64 * s).max(1.0), (r.h as f64 * s).max(1.0)),
-                        );
-                        self.keyboard_up = true;
+                if let Some(id) = text_hit {
+                    self.ui.focus(id);
+                    if let Some(r) = self.ui.visible_rect(id) {
+                        if let Some(window) = self.window.clone() {
+                            let s = window.scale_factor();
+                            window.set_ime_allowed(true);
+                            window.set_ime_cursor_area(
+                                PhysicalPosition::new(r.x as f64 * s, r.y as f64 * s),
+                                PhysicalSize::new((r.w as f64 * s).max(1.0), (r.h as f64 * s).max(1.0)),
+                            );
+                            self.keyboard_up = true;
+                        }
                     }
                 }
             }

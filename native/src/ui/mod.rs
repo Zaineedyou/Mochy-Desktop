@@ -563,6 +563,10 @@ impl Ui {
         self.hits.iter().rev().find(|h| self.text_ids.contains(&h.id) && h.rect.contains(x, y)).map(|h| h.rect)
     }
 
+    pub fn text_field_id_at(&self, x: f32, y: f32) -> Option<Id> {
+        self.hits.iter().rev().find(|h| self.text_ids.contains(&h.id) && h.rect.contains(x, y)).map(|h| h.id)
+    }
+
     // whether the pointer sits anywhere inside this box's visible rect, even over its children
     pub fn pointer_in(&self, id: Id) -> bool {
         let Some((x, y)) = self.input.pointer else { return false };
