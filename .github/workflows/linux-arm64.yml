@@ -7,7 +7,7 @@ on:
       - linux-arm64
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   linux-arm64:
@@ -76,3 +76,9 @@ jobs:
             dist/Mochy-*-linux-arm64.tar.gz
             dist/Mochy-*-linux-arm64.tar.gz.sha256
           if-no-files-found: error
+
+      # the artifact blob download times out from the bellatrix device, so the same tarball also goes up as a release asset, which downloads over a different cdn path
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "arm64-${{ github.run_number }}" dist/Mochy-*-linux-arm64.tar.gz dist/*.sha256 --target ${{ github.sha }} --title "Mochy Linux arm64 (fork build ${{ github.run_number }})" --notes "Fork build with Discord parity, arbitrary EQ and the convolver. Not an upstream release."
