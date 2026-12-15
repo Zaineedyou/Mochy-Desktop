@@ -281,6 +281,8 @@ struct Running {
     lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
+    // a pointer just went down this frame, so the ime can be armed for the text field under it before the tap ends
+    ime_press: bool,
     blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
@@ -387,6 +389,9 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(focused) => {
                 r.focused = focused;
                 if focused {
+                    // the compositor makes a fresh text input object for a regained focus and winit does not replay the enable onto it; dropping and re-raising below makes the next sync send it
+                    window.set_ime_allowed(false);
+                    r.keyboard_up = false;
                     #[cfg(any(target_os = "linux", windows))]
                     r.shell.set_tray_window_visible(true);
                     r.unfocused_since = None;
@@ -464,6 +469,9 @@ impl ApplicationHandler for App {
                         let _ = window.drag_window();
                     }
                 } else {
+                    if down {
+                        r.ime_press = true;
+                    }
                     r.ui.input.button(down);
                 }
                 r.dirty = true;
@@ -818,6 +826,7 @@ impl Running {
             fling: None,
             lift_pointer: false,
             keyboard_up: false,
+            ime_press: false,
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
@@ -918,6 +927,7 @@ impl Running {
                 self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false });
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
+                self.ime_press = true;
             }
             TouchPhase::Moved => {
                 let Some(finger) = self.finger.as_mut().filter(|f| f.id == touch.id) else { return };
@@ -998,6 +1008,21 @@ impl Running {
         if wanted != self.keyboard_up {
             self.keyboard_up = wanted;
             window.set_ime_allowed(wanted);
+        }
+        // a press lands before the compositor checks the tap at release: arm the ime for the text field under the pointer now, or a first tap on a never-focused field (every settings field) can never raise the keyboard, because touch focus only lands at release
+        if self.ime_press {
+            self.ime_press = false;
+            if let Some(id) = self.ui.hot_id().filter(|id| self.ui.is_text_id(*id)) {
+                if let Some(r) = self.ui.visible_rect(id) {
+                    let scale = window.scale_factor();
+                    window.set_ime_allowed(true);
+                    window.set_ime_cursor_area(
+                        PhysicalPosition::new(r.x as f64 * scale, r.y as f64 * scale),
+                        PhysicalSize::new((r.w as f64 * scale).max(1.0), (r.h as f64 * scale).max(1.0)),
+                    );
+                    self.keyboard_up = true;
+                }
+            }
         }
         if wanted {
             let scale = window.scale_factor();

@@ -119,6 +119,8 @@ pub struct Ui {
     active: Option<Id>,
     clicked: Option<Id>,
     focused: Option<Id>,
+    // every text field drawn this frame, so a press can arm the ime for the one under the pointer before the tap ends
+    text_ids: Vec<Id>,
     selected_text: Option<Id>,
     // what a right click landed on this frame
     context: Option<Id>,
@@ -163,6 +165,7 @@ impl Ui {
             active: None,
             clicked: None,
             focused: None,
+            text_ids: Vec::new(),
             selected_text: None,
             context: None,
             swipe: 0.0,
@@ -204,6 +207,7 @@ impl Ui {
         let rows = under(Some(Axis::X));
         let pages = under(Some(Axis::Y));
 
+        self.text_ids.clear();
         self.clicked = None;
         self.context = if self.input.secondary { self.hot } else { None };
         self.went_back = self.input.back;
@@ -366,6 +370,14 @@ impl Ui {
         self.focused
     }
 
+    pub fn hot_id(&self) -> Option<Id> {
+        self.hot
+    }
+
+    pub fn is_text_id(&self, id: Id) -> bool {
+        self.text_ids.contains(&id)
+    }
+
     pub fn has_focus(&self) -> bool {
         self.focused.is_some()
     }
@@ -376,6 +388,9 @@ impl Ui {
 
     // focus, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
     pub fn edit_text(&mut self, id: Id, value: &mut String, max_len: usize, digits_only: bool) -> (bool, bool) {
+        if !self.text_ids.contains(&id) {
+            self.text_ids.push(id);
+        }
         if self.active == Some(id) && self.input.pressed {
             self.focused = Some(id);
             self.selected_text = None;
