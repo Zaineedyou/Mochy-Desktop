@@ -16,6 +16,8 @@ pub struct Activity {
     // 2 means listening to and 0 means playing
     pub kind: u8,
     pub name: Option<String>,
+    // which field discord leads with in the member list: 0 the name, 1 the details line, 2 the state line
+    pub status_display: u8,
     pub details: Option<String>,
     pub details_url: Option<String>,
     pub state: Option<String>,
@@ -144,6 +146,7 @@ fn activity_json(a: &Activity) -> Value {
     if let Some(n) = &a.name {
         v["name"] = json!(n);
     }
+    v["status_display_type"] = json!(a.status_display);
     if let Some(d) = &a.details {
         v["details"] = json!(d);
     }

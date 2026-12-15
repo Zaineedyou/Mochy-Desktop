@@ -202,6 +202,20 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     }
     let kinds = ["Listening", "Playing"].iter().enumerate().fold(row().gap(7.0), |r, (i, label)| r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening)));
 
+    let status_display = pref_f32(&shell.settings, &["integrations", "discord", "statusDisplay"], 2.0).round().clamp(0.0, 2.0) as usize;
+    if ui.clicked(id("dc-status-display")) {
+        set_pref(&mut shell.settings, &["integrations", "discord", "statusDisplay"], json!((status_display + 1) % 3));
+        *dirty = true;
+    }
+    let status_row = row()
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(8.0)
+        .align_center()
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text("Status text", bold(13.5, TEXT))).child(text("Choose which field Discord leads with in the member list.", font(12.0, TEXT_SECONDARY))))
+        .child(action_pill(ui, id("dc-status-display"), ["App name", "Top line", "Second line"][status_display], false, false));
+
     let refresh = pref_f32(&shell.settings, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
     let (r_refresh, refresh_changed) = slider_row(ui, id("dc-refresh"), "Refresh", format!("{}s", refresh.round() as i32), refresh, 1.0, 10.0, 1.0);
     if let Some(v) = refresh_changed {
@@ -365,6 +379,7 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         .child(section_title("Activity"))
         .child(kinds.margin(0.0, 0.0, 0.0, 4.0))
         .child(card_group().margin(10.0, 0.0, 0.0, 0.0).child(r_refresh))
+        .child(card_group().margin(10.0, 0.0, 0.0, 0.0).child(status_row))
         .child(section_title("Lines"))
         .child(lines)
         .child(section_title("Large image"))
@@ -409,26 +424,24 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let a = activity(&shell.settings, &song, position, duration, playing || shell.current.is_none());
     let scale = 2.0;
     let cover = a.large_image.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 80.0, 80.0, scale));
-    let heading = if a.kind == 2 { "LISTENING TO MOCHY" } else { "PLAYING MOCHY" };
-    let art = match cover {
+    let heading = format!("{} {}", if a.kind == 2 { "Listening to" } else { "Playing" }, a.name.clone().unwrap_or_else(|| "Mochy".to_string()));
+    let small = a.small_image.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 56.0, 56.0, scale));
+    let badge = div().size(28.0, 28.0).radius(14.0).center().bg(Color::hex(0x1e1f22)).child(match small {
+        Some(img) => image(img).size(28.0, 28.0).radius(14.0).clip(),
+        None => icon(if playing { "play" } else { "pause" }, 12.0, Color::WHITE),
+    });
+    let art = row().child(match cover {
         Some(img) => image(img).size(80.0, 80.0).radius(10.0).clip(),
         None => row().size(80.0, 80.0).radius(10.0).center().bg(Color::hex(0x2b2d31)).child(icon("music", 26.0, DC_MUTED)),
-    };
+    }).child(badge.margin(-30.0, 54.0, 0.0, 0.0));
     let mut words = col().grow(1.0).min_w(0.0).gap(3.0).justify_center();
-    if let Some(n) = a.name.clone() {
-        words = words.child(text(n, bold(14.0, DC_TEXT).lines(1)));
-    }
     if let Some(d) = a.details.clone() {
         words = words.child(text(d, bold(14.0, DC_TEXT).lines(1)));
     }
-    if let Some(s) = a.state.clone() {
-        words = words.child(text(s, font(13.0, DC_MUTED).lines(1)));
-    }
-    if let Some(t) = a.large_text.clone() {
-        words = words.child(text(t, font(12.0, DC_MUTED).lines(1)));
-    }
-    if let Some(t) = a.small_text.clone() {
-        words = words.child(text(t, font(12.0, DC_MUTED).lines(1)));
+    // bitchcord's preview rides the annotation on the artist line: "LAUV, LANY • High"
+    let second = [a.state.clone(), a.large_text.clone()].into_iter().flatten().collect::<Vec<_>>().join(" • ");
+    if !second.is_empty() {
+        words = words.child(text(second, font(13.0, DC_MUTED).lines(1)));
     }
     let progress = if a.end_ms.is_some() && duration > 0.0 { (position / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let bar = if a.end_ms.is_some() {
@@ -465,8 +478,36 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             row().id(me).w_full().h(32.0).radius(6.0).center().margin(8.0, 0.0, 0.0, 0.0).bg(DC_BUTTON.lerp(Color::hex(0x6d6f78), h)).child(text(label.clone(), bold(13.0, Color::WHITE))),
         );
     }
+    // how the member list leads, from the chosen field plus the other card line
+    let (primary, other) = match a.status_display {
+        0 => (a.name.clone(), a.details.clone()),
+        1 => (a.details.clone(), a.state.clone()),
+        _ => (a.state.clone(), a.details.clone()),
+    };
+    let member_line = match (primary, other) {
+        (Some(p), Some(o)) if a.status_display != 0 => format!("{p} · {o}"),
+        (Some(p), _) => p,
+        _ => a.name.clone().unwrap_or_else(|| "Mochy".to_string()),
+    };
+    let member = col()
+        .w(190.0)
+        .gap(6.0)
+        .child(
+            row()
+                .gap(8.0)
+                .align_center()
+                .child(div().size(36.0, 36.0).radius(18.0).center().bg(DC_BUTTON).child(icon("music", 18.0, Color::WHITE)))
+                .child(col().gap(1.0).child(text("You", bold(13.0, DC_TEXT).lines(1))).child(text(member_line, font(12.0, DC_MUTED)).lines(1))),
+        )
+        .child_opt((!a.buttons.is_empty()).then(|| text("Only others see the buttons.", font(11.0, DC_MUTED))));
+    let paused_live = shell.current.is_some() && !playing;
     let caption = if shell.current.is_some() { "Live preview" } else { "Preview, with a stand-in song" };
-    col().w_full().gap(8.0).child(card).child(text(caption, font(12.0, TEXT_TERTIARY)).margin(0.0, 0.0, 0.0, 6.0))
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(row().w_full().justify_between().child(text("Preview", bold(13.0, TEXT))).child_opt(paused_live.then(|| text("Paused", font(12.0, TEXT_SECONDARY)))))
+        .child(row().w_full().wrap().gap(12.0).child(card).child(member))
+        .child(text(caption, font(12.0, TEXT_TERTIARY)).margin(0.0, 0.0, 0.0, 6.0))
 }
 
 fn clock(seconds: f64) -> String {

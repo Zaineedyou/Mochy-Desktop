@@ -261,6 +261,7 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     let large_text = text("largeText", "{quality}", 128).or_else(|| line(&album, 128));
     Activity {
         kind: if listening { 2 } else { 0 },
+        status_display: pref_f32(settings, &["integrations", "discord", "statusDisplay"], 2.0).round().clamp(0.0, 2.0) as u8,
         name: text("name", "", 128).or_else(|| Some("Mochy".to_string())),
         details: text("details", "{name}", 128),
         state: state_line,
