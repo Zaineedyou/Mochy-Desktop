@@ -497,7 +497,7 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .gap(8.0)
                 .align_center()
                 .child(div().size(36.0, 36.0).radius(18.0).center().bg(DC_BUTTON).child(icon("music", 18.0, Color::WHITE)))
-                .child(col().gap(1.0).child(text("You", bold(13.0, DC_TEXT).lines(1))).child(text(member_line, font(12.0, DC_MUTED)).lines(1))),
+                .child(col().gap(1.0).child(text("You", bold(13.0, DC_TEXT).lines(1))).child(text(member_line, font(12.0, DC_MUTED).lines(1)))),
         )
         .child_opt((!a.buttons.is_empty()).then(|| text("Only others see the buttons.", font(11.0, DC_MUTED))));
     let paused_live = shell.current.is_some() && !playing;
