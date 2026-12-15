@@ -776,6 +776,23 @@ impl Shell {
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
+            Reply::ConvolverPicked(path) => {
+                settings_prefs::set_pref(&mut self.settings, &["audioLab", "conv", "path"], serde_json::json!(path.to_string_lossy().into_owned()));
+                settings_prefs::set_pref(&mut self.settings, &["audioLab", "conv", "enabled"], serde_json::json!(true));
+                self.apply_settings();
+                self.backend.update_settings(self.settings.clone());
+                self.toast("Impulse loaded.".into());
+            }
+            Reply::ConvolverPickedRate(path) => {
+                let rate = self.player.stats().map(|s| s.output_rate).unwrap_or(48_000);
+                let mut files = self.settings.prefs.pointer("/audioLab/conv/rateFiles").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+                files.insert(rate.to_string(), serde_json::json!(path.to_string_lossy().into_owned()));
+                settings_prefs::set_pref(&mut self.settings, &["audioLab", "conv", "rateFiles"], serde_json::Value::Object(files));
+                settings_prefs::set_pref(&mut self.settings, &["audioLab", "conv", "enabled"], serde_json::json!(true));
+                self.apply_settings();
+                self.backend.update_settings(self.settings.clone());
+                self.toast(format!("Impulse set for {rate} Hz."));
+            }
             Reply::Toast(msg) => {
                 self.modules.adding = false;
                 self.toast(msg);

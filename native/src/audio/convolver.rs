@@ -10,12 +10,22 @@ use std::sync::Arc;
 pub struct ConvSettings {
     pub enabled: bool,
     pub path: Option<PathBuf>,
+    // impulse per output sample rate, the way rootless jamesdsp picks its file for the rate the device is running at
+    pub rates: std::collections::HashMap<u32, PathBuf>,
     pub wet: f32,
+    // impulse response optimization: 0 original, 1 shrink, 2 minimum phase transform and shrink
+    pub mode: u32,
 }
 
 impl Default for ConvSettings {
     fn default() -> Self {
-        Self { enabled: false, path: None, wet: 0.7 }
+        Self { enabled: false, path: None, rates: std::collections::HashMap::new(), wet: 0.7, mode: 0 }
+    }
+}
+
+impl ConvSettings {
+    pub fn resolve(&self, rate: u32) -> Option<PathBuf> {
+        self.rates.get(&rate).cloned().or_else(|| self.path.clone())
     }
 }
 
@@ -23,15 +33,24 @@ impl Default for ConvSettings {
 const BLOCK: usize = 1024;
 const FFT_SIZE: usize = BLOCK * 2;
 // impulses longer than this are cut, the way players cap convolver files they cannot stream in realtime anyway
-const MAX_IR_SECS: f32 = 4.0;
+const MAX_IR_SECS: f32 = 10.0;
 const MAX_WAV_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The left and right impulse at the output rate, ready to convolve. A wav's first two channels (mono duplicated), or a sofa's first measurement, resampled linearly (an impulse tolerates it well) and cut to length.
-pub fn load_ir(path: &Path, rate: u32) -> Option<(Vec<f32>, Vec<f32>)> {
+pub fn load_ir(path: &Path, rate: u32, mode: u32) -> Option<(Vec<f32>, Vec<f32>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let (left, right, native) = if ext == "sofa" { load_sofa(path)? } else { load_wav(path)? };
     let mut left = finish(left, native, rate);
     let mut right = finish(right, native, rate);
+    // jamesdsp's impulse optimization modes: shrink the inaudible tail away, with or without first turning the impulse minimum phase (cepstral liftering, which keeps the magnitude spectrum and compacts the energy to the start)
+    if mode == 2 {
+        left = min_phase(&left);
+        right = min_phase(&right);
+    }
+    if mode == 1 || mode == 2 {
+        shrink(&mut left);
+        shrink(&mut right);
+    }
     // keep the stereo balance: one shared trim if either side peaks past full scale
     let peak = left.iter().chain(&right).fold(0.0f32, |a, s| a.max(s.abs()));
     if peak > 1.0 {
@@ -64,6 +83,45 @@ fn finish(mut v: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
     v
 }
 
+// cut everything past the last sample still above -60 dB of the peak: inaudible tail costs partitions for nothing
+fn shrink(ir: &mut Vec<f32>) {
+    let peak = ir.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    if peak <= 0.0 {
+        return;
+    }
+    let floor = peak * 0.001;
+    if let Some(last) = ir.iter().rposition(|s| s.abs() > floor) {
+        ir.truncate(last + 1);
+    }
+}
+
+// the same magnitude spectrum with the energy compacted to the front: log spectrum to cepstrum, lifter the causal half, back through exp of the fft
+fn min_phase(ir: &[f32]) -> Vec<f32> {
+    if ir.is_empty() {
+        return Vec::new();
+    }
+    let n = (ir.len() * 2).next_power_of_two();
+    let mut planner = FftPlanner::<f64>::new();
+    let fwd = planner.plan_fft_forward(n);
+    let inv = planner.plan_fft_inverse(n);
+    let mut spec: Vec<Complex<f64>> = ir.iter().map(|&s| Complex::new(s as f64, 0.0)).collect();
+    spec.resize(n, Complex::new(0.0, 0.0));
+    fwd.process(&mut spec);
+    let mut cep: Vec<Complex<f64>> = spec.iter().map(|c| Complex::new(c.norm().max(1e-12).ln(), 0.0)).collect();
+    inv.process(&mut cep);
+    let scale = 1.0 / n as f64;
+    let mut liftered = vec![Complex::new(0.0, 0.0); n];
+    liftered[0] = cep[0] * scale;
+    for i in 1..n / 2 {
+        liftered[i] = cep[i] * (2.0 * scale);
+    }
+    liftered[n / 2] = cep[n / 2] * scale;
+    fwd.process(&mut liftered);
+    let mut min_spec: Vec<Complex<f64>> = liftered.iter().map(|c| c.exp()).collect();
+    inv.process(&mut min_spec);
+    min_spec[..ir.len()].iter().map(|c| (c.re * scale) as f32).collect()
+}
+
 fn load_wav(path: &Path) -> Option<(Vec<f32>, Vec<f32>, u32)> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::{FormatOptions, TrackType};
@@ -85,7 +143,7 @@ fn load_wav(path: &Path) -> Option<(Vec<f32>, Vec<f32>, u32)> {
     };
     let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).ok()?;
     let rate = params.sample_rate.unwrap_or(48_000);
-    let cap = rate as usize * 8;
+    let cap = rate as usize * 10;
     let mut left: Vec<f32> = Vec::new();
     let mut right: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();

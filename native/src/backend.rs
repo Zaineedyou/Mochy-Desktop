@@ -104,6 +104,9 @@ pub enum Reply {
     Recommended(RowKind, Vec<FeedSection>),
     // a picture picked for the playlist sheet's cover
     PickedPicture(PathBuf),
+    // an impulse file picked for the convolver, for any rate or for the current output rate
+    ConvolverPicked(PathBuf),
+    ConvolverPickedRate(PathBuf),
     // live shows and music videos off the pages of the artists played most
     ArtistVideos { live: Vec<SongItem>, music: Vec<SongItem> },
     Collection { id: CollectionId, result: Result<Collection, String> },
@@ -321,6 +324,8 @@ enum Request {
     Modules,
     ModuleAdd(String),
     ModulePickFile,
+    ConvPickFile,
+    ConvPickRate,
     ModuleSave(Module),
     ModuleRemove(String),
     ArtistClip { id: String, url: String, high_quality: bool },
@@ -1175,6 +1180,14 @@ impl Backend {
                                     }
                                     Err(message) => Some(Reply::Toast(message)),
                                 },
+                                Request::ConvPickFile => {
+                                    let picked = crate::system::pick_file("Choose impulse response", "Impulse files", &["wav", "sofa"]).await;
+                                    picked.map(Reply::ConvolverPicked)
+                                }
+                                Request::ConvPickRate => {
+                                    let picked = crate::system::pick_file("Choose impulse for this sample rate", "Impulse files", &["wav", "sofa"]).await;
+                                    picked.map(Reply::ConvolverPickedRate)
+                                }
                                 Request::ModulePickFile => {
                                     let picked = crate::system::pick_file("Import a module", "Module archives", &["zip", "mochy", "json"]).await;
                                     if let Some(path) = picked {
@@ -1331,6 +1344,14 @@ impl Backend {
 
     pub fn module_pick_file(&self) {
         let _ = self.requests.send(Request::ModulePickFile);
+    }
+
+    pub fn conv_pick_file(&self) {
+        let _ = self.requests.send(Request::ConvPickFile);
+    }
+
+    pub fn conv_pick_rate(&self) {
+        let _ = self.requests.send(Request::ConvPickRate);
     }
 
     pub fn module_save(&self, module: Module) {

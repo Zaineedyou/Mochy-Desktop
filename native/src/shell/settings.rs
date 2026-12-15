@@ -1050,12 +1050,17 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     }
     let conv_path = pref_str(&shell.settings, &["audioLab", "conv", "path"], "").to_string();
     if ui.clicked(id("conv-pick")) {
-        if let Some(p) = crate::system::pick_file_now("Choose impulse response", "Impulse", &["wav", "sofa"]) {
-            set_pref(&mut shell.settings, &["audioLab", "conv", "path"], json!(p.to_string_lossy().into_owned()));
-            set_pref(&mut shell.settings, &["audioLab", "conv", "enabled"], json!(true));
-            *dirty = true;
-        }
+        shell.backend.conv_pick_file();
     }
+    if ui.clicked(id("conv-pick-rate")) {
+        shell.backend.conv_pick_rate();
+    }
+    let conv_mode = pref_f32(&shell.settings, &["audioLab", "conv", "mode"], 0.0) as u32;
+    if ui.clicked(id("conv-mode")) {
+        set_pref(&mut shell.settings, &["audioLab", "conv", "mode"], json!((conv_mode + 1) % 3));
+        *dirty = true;
+    }
+    let conv_rate = shell.player.stats().map(|s| s.output_rate).unwrap_or(48_000);
     if ui.clicked(id("conv-clear")) {
         set_pref(&mut shell.settings, &["audioLab", "conv", "path"], json!(""));
         *dirty = true;
@@ -1070,6 +1075,8 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         .child(row_divider())
         .child(wet_row)
         .child(row_divider())
+        .child(row().w_full().px(14.0).py(10.0).gap(8.0).align_center().child(text("Impulse optimization", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("conv-mode"), ["Original", "Shrink", "Minimum phase transform and shrink"][conv_mode as usize % 3], false, false)))
+        .child(row_divider())
         .child(
             row()
                 .w_full()
@@ -1080,7 +1087,9 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 .child(text(conv_name, font(12.5, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
                 .child(action_pill(ui, id("conv-pick"), "Choose impulse", false, true))
                 .child(action_pill(ui, id("conv-clear"), "Clear", false, false)),
-        );
+        )
+        .child(row_divider())
+        .child(row().w_full().px(14.0).py(10.0).gap(8.0).align_center().child(text(format!("This rate: {conv_rate} Hz"), font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("conv-pick-rate"), "Choose for this rate", false, false)));
 
     if ui.clicked(id("eq-reset")) {
         set_eq_gains(&mut shell.settings, [0.0; 6], "flat");

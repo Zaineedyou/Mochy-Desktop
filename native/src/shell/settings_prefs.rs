@@ -292,10 +292,22 @@ pub(crate) fn build_eq_settings(settings: &AppSettings) -> EqSettings {
 // the convolver as the decoder reads it: on or off, the impulse file, and how much of it is in the mix
 pub(crate) fn build_conv_settings(settings: &AppSettings) -> crate::audio::convolver::ConvSettings {
     let path = pref_str(settings, &["audioLab", "conv", "path"], "").trim().to_string();
+    let mut rates = std::collections::HashMap::new();
+    if let Some(obj) = dig(&settings.prefs, &["audioLab", "conv", "rateFiles"]).and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            if let (Ok(rate), Some(p)) = (k.parse::<u32>(), v.as_str()) {
+                if !p.trim().is_empty() && (1..=192_000).contains(&rate) {
+                    rates.insert(rate, std::path::PathBuf::from(p));
+                }
+            }
+        }
+    }
     crate::audio::convolver::ConvSettings {
-        enabled: pref_bool(settings, &["audioLab", "conv", "enabled"], false) && !path.is_empty(),
+        enabled: pref_bool(settings, &["audioLab", "conv", "enabled"], false) && (!path.is_empty() || !rates.is_empty()),
         path: (!path.is_empty()).then(|| std::path::PathBuf::from(path)),
+        rates,
         wet: pref_f32(settings, &["audioLab", "conv", "wet"], 0.7).clamp(0.0, 1.0),
+        mode: pref_f32(settings, &["audioLab", "conv", "mode"], 0.0) as u32,
     }
 }
 
