@@ -196,8 +196,8 @@ pub fn line(text: &str, max: usize) -> Option<String> {
 }
 
 // fills the placeholders people can put in any line
-pub fn fill(template: &str, title: &str, artist: &str, album: &str, quality: &str) -> String {
-    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{quality}", quality).replace("{app}", "Mochy")
+pub fn fill(template: &str, title: &str, artist: &str, album: &str, quality: &str, status: &str) -> String {
+    template.replace("{name}", title).replace("{artist}", artist).replace("{album}", album).replace("{quality}", quality).replace("{status}", status).replace("{app}", "Mochy")
 }
 
 #[cfg(unix)]
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(line("  ", 128), None);
         assert_eq!(line("a", 128).unwrap().chars().count(), 2);
         assert_eq!(line(&"x".repeat(200), 128).unwrap().chars().count(), 128);
-        assert_eq!(fill("{artist} on {app}", "Song", "Someone", "", ""), "Someone on Mochy");
-        assert_eq!(fill("{quality} {name}", "Song", "Someone", "", "FLAC"), "FLAC Song");
+        assert_eq!(fill("{artist} on {app}", "Song", "Someone", "", "", "Playing"), "Someone on Mochy");
+        assert_eq!(fill("{status} · {quality} {name}", "Song", "Someone", "", "FLAC", "Paused"), "Paused · FLAC Song");
     }
 }

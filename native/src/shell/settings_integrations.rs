@@ -82,15 +82,15 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 fn load_fields(shell: &mut Shell) {
     let s = &shell.settings;
     let f = &mut shell.settings_ui.integrations;
-    f.name = pref_str(&shell.settings, &["integrations", "discord", "name"], "{artist} on {app}").to_string();
+    f.name = pref_str(&shell.settings, &["integrations", "discord", "name"], "").to_string();
     f.details = pref_str(&shell.settings, &["integrations", "discord", "details"], "{name}").to_string();
     f.state = pref_str(&shell.settings, &["integrations", "discord", "state"], "{artist}").to_string();
-    f.large_text = pref_str(&shell.settings, &["integrations", "discord", "largeText"], "").to_string();
+    f.large_text = pref_str(&shell.settings, &["integrations", "discord", "largeText"], "{quality}").to_string();
     f.small_text = pref_str(&shell.settings, &["integrations", "discord", "smallText"], "{quality}").to_string();
     f.large_custom = pref_str(&shell.settings, &["integrations", "discord", "largeCustomImage"], "").to_string();
     f.small_custom = pref_str(&shell.settings, &["integrations", "discord", "smallCustomImage"], "").to_string();
-    f.btn1_text = pref_str(&shell.settings, &["integrations", "discord", "button1Text"], "See on YouTube Music").to_string();
-    f.btn2_text = pref_str(&shell.settings, &["integrations", "discord", "button2Text"], "Open Mochy").to_string();
+    f.btn1_text = pref_str(&shell.settings, &["integrations", "discord", "button1Text"], "Listen on YouTube Music").to_string();
+    f.btn2_text = pref_str(&shell.settings, &["integrations", "discord", "button2Text"], "Get Mochy").to_string();
     f.client_id = pref_str(&shell.settings, &["integrations", "discord", "clientId"], "").to_string();
     f.lb_token = pref_str(&shell.settings, &["integrations", "listenbrainz", "token"], "").to_string();
     f.lfm_key = pref_str(&shell.settings, &["integrations", "lastfm", "key"], "").to_string();
@@ -338,7 +338,7 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
         }
         lines = lines.child(col().gap(6.0).child(text(label, bold(12.5, TEXT_SECONDARY)).margin(0.0, 0.0, 0.0, 4.0)).child(field));
     }
-    let tokens = ["{name}", "{artist}", "{album}", "{quality}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
+    let tokens = ["{name}", "{artist}", "{album}", "{quality}", "{status}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
         r.child(row().px(9.0).py(4.0).radius(999.0).bg(Color::WHITE.with_alpha(0.08)).child(text(*t, font(11.5, TEXT_SECONDARY))))
     });
     lines = lines.child(tokens);

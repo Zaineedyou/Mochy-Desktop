@@ -188,12 +188,12 @@ fn button_link(target: &str, song: &SongItem) -> Option<String> {
 }
 
 // one profile button: its label line (empty hides it) and where it opens, with the android defaults
-fn discord_button(settings: &AppSettings, slot: u32, song: &SongItem, artist: &str, album: &str, quality: &str) -> Option<(String, String)> {
-    let (def_text, def_target) = if slot == 1 { ("See on YouTube Music", "YOUTUBE_MUSIC") } else { ("Open Mochy", "MOCHY") };
+fn discord_button(settings: &AppSettings, slot: u32, song: &SongItem, artist: &str, album: &str, quality: &str, status: &str) -> Option<(String, String)> {
+    let (def_text, def_target) = if slot == 1 { ("Listen on YouTube Music", "YOUTUBE_MUSIC") } else { ("Get Mochy", "MOCHY") };
     let target = pref_str(settings, &["integrations", "discord", &format!("button{slot}Target")], def_target).to_string();
     let url = button_link(&target, song)?;
     let own = pref_str(settings, &["integrations", "discord", &format!("button{slot}Text")], def_text);
-    let label = line(&fill(own, &song.title, artist, album, quality), 32)?;
+    let label = line(&fill(own, &song.title, artist, album, quality, status), 32)?;
     Some((label, url))
 }
 
@@ -233,7 +233,9 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     let artist = song.artist_names();
     let album = song.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
     let quality = quality_of(song);
-    let text = |key: &str, default: &str, max: usize| line(&fill(pref_str(settings, &["integrations", "discord", key], default), &song.title, &artist, &album, &quality), max);
+    // bitchord's {status} word: Paused while paused, Playing otherwise
+    let status_word = if playing { "Playing" } else { "Paused" };
+    let text = |key: &str, default: &str, max: usize| line(&fill(pref_str(settings, &["integrations", "discord", key], default), &song.title, &artist, &album, &quality, status_word), max);
     let listening = pref_str(settings, &["integrations", "discord", "kind"], "listening") != "playing";
     let length = if duration > 0.0 { duration } else { song.duration.unwrap_or(0) as f64 };
     let (start_ms, end_ms) = if playing && length > 0.0 {
@@ -245,22 +247,28 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     let mut buttons = Vec::new();
     if pref_bool(settings, &["integrations", "discord", "buttons"], true) {
         for slot in 1..=2 {
-            if let Some(b) = discord_button(settings, slot, song, &artist, &album, &quality) {
+            if let Some(b) = discord_button(settings, slot, song, &artist, &album, &quality, status_word) {
                 buttons.push(b);
             }
         }
     }
+    // bitchord's defaults, still templates the user can edit: paused replaces the artist line, the quality annotation owns the cover hover with the album behind it, and an empty name falls back to the app name
+    let state_line = if !playing && pref_str(settings, &["integrations", "discord", "state"], "{artist}") == "{artist}" {
+        Some("Paused".to_string())
+    } else {
+        text("state", "{artist}", 128)
+    };
+    let large_text = text("largeText", "{quality}", 128).or_else(|| line(&album, 128));
     Activity {
         kind: if listening { 2 } else { 0 },
-        // the android build falls back to the app name when the name line is emptied
-        name: text("name", "{artist} on {app}", 128).or_else(|| Some("Mochy".to_string())),
+        name: text("name", "", 128).or_else(|| Some("Mochy".to_string())),
         details: text("details", "{name}", 128),
-        state: text("state", "{artist}", 128),
+        state: state_line,
         details_url: song.source.is_none().then(|| format!("https://music.youtube.com/watch?v={}", song.id)),
         large_image: pick_large(settings, song),
-        large_text: text("largeText", "", 128),
+        large_text,
         small_image: pick_small(settings, song, playing, position, length),
-        small_text: text("smallText", "{quality}", 128),
+        small_text: text("smallText", "{status} · {quality}", 128),
         start_ms,
         end_ms,
         buttons,
