@@ -440,6 +440,7 @@ impl Ui {
         }
         if !self.input.typed.is_empty() {
             let typed = std::mem::take(&mut self.input.typed);
+            crate::diag::log(&format!("edit_text typed {typed:?} into {value:?} focused={:?}", self.focused));
             let edited = apply_text_edit(value, selected.clone(), &typed, max_len, digits_only);
             changed |= edited != *value;
             *value = edited;
