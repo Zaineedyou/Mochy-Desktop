@@ -166,9 +166,6 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         };
         match device.build_output_stream::<f32, _, _>(config.clone(), callback, errors, None) {
             Ok(stream) => {
-                if frames.is_some() && stream.config().buffer_size != config.buffer_size {
-                    continue;
-                }
                 stream.play().map_err(|e| refused(device, "start", e, "Couldn't start the sound output. Check your speakers or headphones."))?;
                 let device_name = device.description().ok().map(|d| d.name().to_string());
                 return Ok(Output { _stream: stream, rate, channels, device: device.id().ok(), device_name });
