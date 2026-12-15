@@ -172,7 +172,9 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
     } else {
         let shown = if caret_on && !selected {
-            format!("{value}|")
+            let pos = ui.cursor_pos(me).min(value.chars().count());
+            let at = value.char_indices().nth(pos).map(|(b, _)| b).unwrap_or_else(|| value.len());
+            format!("{}|{}", &value[..at], &value[at..])
         } else {
             value.clone()
         };

@@ -35,6 +35,7 @@ pub struct Input {
     pub cursor_delta: i32,
     pub cursor_home: bool,
     pub cursor_end: bool,
+    pub delete_forward: bool,
 }
 
 impl Input {
@@ -102,5 +103,6 @@ impl Input {
         self.cursor_delta = 0;
         self.cursor_home = false;
         self.cursor_end = false;
+        self.delete_forward = false;
     }
 }

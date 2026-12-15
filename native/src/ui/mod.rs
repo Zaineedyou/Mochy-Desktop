@@ -381,6 +381,14 @@ impl Ui {
         self.text_ids.contains(&id)
     }
 
+    pub fn cursor_pos(&self, id: Id) -> usize {
+        self.cursors.get(&id).copied().unwrap_or(usize::MAX)
+    }
+
+    pub fn text_field_ids(&self) -> &[Id] {
+        &self.text_ids
+    }
+
     pub fn has_focus(&self) -> bool {
         self.focused.is_some()
     }
@@ -467,6 +475,27 @@ impl Ui {
                     *value = edited;
                     changed = true;
                     cursor -= 1;
+                }
+            }
+        }
+        if self.input.delete_forward {
+            if let Some(range) = selected.clone() {
+                let start_chars = value[..range.start.min(value.len())].chars().count();
+                let edited = apply_text_edit(value, Some(range), "", usize::MAX, false);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
+                    cursor = start_chars;
+                }
+                selected = None;
+                self.selected_text = None;
+            } else if cursor < value.chars().count() {
+                let from = byte_at(value, cursor);
+                let to = byte_at(value, cursor + 1);
+                let edited = apply_text_edit(value, Some(from..to), "", usize::MAX, false);
+                if edited != *value {
+                    *value = edited;
+                    changed = true;
                 }
             }
         }

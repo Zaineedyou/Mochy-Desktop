@@ -611,6 +611,35 @@ impl ApplicationHandler for App {
                             r.dirty = true;
                             return;
                         }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            r.ui.input.cursor_home = true;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            r.ui.input.cursor_end = true;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::Delete) => {
+                            r.ui.input.delete_forward = true;
+                            r.dirty = true;
+                            return;
+                        }
+                        Key::Named(NamedKey::Tab) => {
+                            // next (or with shift, previous) text field drawn this frame
+                            let ids = r.ui.text_field_ids().to_vec();
+                            if let Some(cur) = r.ui.focused_id() {
+                                if let Some(pos) = ids.iter().position(|i| *i == cur) {
+                                    if !ids.is_empty() {
+                                        let next = if r.modifiers.shift_key() { ids[(pos + ids.len() - 1) % ids.len()] } else { ids[(pos + 1) % ids.len()] };
+                                        r.ui.focus(next);
+                                    }
+                                }
+                            }
+                            r.dirty = true;
+                            return;
+                        }
                         _ => {}
                     }
                     if !cmd && !r.modifiers.alt_key() {
