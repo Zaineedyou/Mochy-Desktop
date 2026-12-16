@@ -160,15 +160,21 @@ fn finish(mut v: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
     v
 }
 
-// cut everything past the last sample still above -60 dB of the peak: inaudible tail costs partitions for nothing
+// cut everything past -80 dB of the peak, fading the last stretch out instead of chopping it: a hard cut rings like a slap echo, and -80 dB is where jamesdsp's own shrink setting starts
 fn shrink(ir: &mut Vec<f32>) {
     let peak = ir.iter().fold(0.0f32, |a, s| a.max(s.abs()));
     if peak <= 0.0 {
         return;
     }
-    let floor = peak * 0.001;
+    let floor = peak * 0.0001;
     if let Some(last) = ir.iter().rposition(|s| s.abs() > floor) {
         ir.truncate(last + 1);
+        let fade = 2048.min(ir.len());
+        let start = ir.len() - fade;
+        for (i, s) in ir.iter_mut().enumerate().skip(start) {
+            let t = (i - start) as f32 / fade.max(1) as f32;
+            *s *= 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
+        }
     }
 }
 
