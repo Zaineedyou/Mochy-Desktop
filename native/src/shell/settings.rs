@@ -1042,12 +1042,6 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         set_pref(&mut shell.settings, &["audioLab", "conv", "enabled"], json!(!conv_on));
         *dirty = true;
     }
-    let wet = pref_f32(&shell.settings, &["audioLab", "conv", "wet"], 0.7).clamp(0.0, 1.0);
-    let (wet_row, wet_changed) = slider_row(ui, id("conv-wet"), "Wet mix", format!("{}%", (wet * 100.0).round() as i32), wet, 0.0, 1.0, 0.05);
-    if let Some(v) = wet_changed {
-        set_pref(&mut shell.settings, &["audioLab", "conv", "wet"], json!(v));
-        *dirty = true;
-    }
     let conv_path = pref_str(&shell.settings, &["audioLab", "conv", "path"], "").to_string();
     if ui.clicked(id("conv-pick")) {
         shell.backend.conv_pick_file();
@@ -1072,8 +1066,6 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     };
     let conv_card = card_group()
         .child(conv_row)
-        .child(row_divider())
-        .child(wet_row)
         .child(row_divider())
         .child(row().w_full().px(14.0).py(10.0).gap(8.0).align_center().child(text("Impulse optimization", font(12.5, TEXT_SECONDARY)).grow(1.0).min_w(0.0)).child(action_pill(ui, id("conv-mode"), ["Original", "Shrink", "Minimum phase transform and shrink"][conv_mode as usize % 3], false, false)))
         .child(row_divider())

@@ -88,9 +88,10 @@ impl Convolver {
         if n > 0 {
             unsafe { mochy_jdsp_process(self.jdsp, self.scratch_l.as_mut_ptr(), self.scratch_r.as_mut_ptr(), n) };
         }
+        // full wet, like jamesdsp: their convolver replaces the signal outright, and mixing the dry back in combs against the wet hall into a slap echo
         for (i, frame) in stereo.chunks_exact_mut(2).enumerate() {
-            frame[0] = frame[0] * (1.0 - self.wet) + self.scratch_l[i] * self.wet;
-            frame[1] = frame[1] * (1.0 - self.wet) + self.scratch_r[i] * self.wet;
+            frame[0] = self.scratch_l[i];
+            frame[1] = self.scratch_r[i];
         }
     }
 }
