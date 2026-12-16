@@ -1406,7 +1406,7 @@ mod mono_match {
         static TOPIC: OnceLock<regex::Regex> = OnceLock::new();
         let topic = TOPIC.get_or_init(|| regex::Regex::new(r"\s*-\s*topic$").expect("topic pattern"));
         let mut out: Vec<String> = Vec::new();
-        let mut push_parts = |text: &str, out: &mut Vec<String>| {
+        let push_parts = |text: &str, out: &mut Vec<String>| {
             for part in artist_split().split(text) {
                 let norm = words(part).join(" ");
                 if !norm.is_empty() && !out.contains(&norm) {

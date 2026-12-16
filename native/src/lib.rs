@@ -325,6 +325,7 @@ impl WebCheck {
     fn apply_visibility(&self, main_size: Option<(f64, f64)>) {
         #[cfg(target_os = "linux")]
         {
+            use gtk::prelude::*;
             if self.needs_tap {
                 self.window.show_all();
                 let _ = self.view.set_visible(true);
@@ -338,10 +339,18 @@ impl WebCheck {
             if self.needs_tap {
                 if let Some((w, _)) = main_size {
                     let x = ((w - WEBCHECK_CARD_W) / 2.0).max(0.0);
-                    let _ = self.view.set_bounds(wry::Rect { position: (x, 24.0).into(), size: (WEBCHECK_CARD_W, WEBCHECK_CARD_H).into() });
+                    let _ = self.view.set_bounds(webcheck_rect(x, 24.0, WEBCHECK_CARD_W, WEBCHECK_CARD_H));
                 }
             }
         }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn webcheck_rect(x: f64, y: f64, w: f64, h: f64) -> wry::Rect {
+    wry::Rect {
+        position: winit::dpi::Position::Logical(winit::dpi::LogicalPosition::new(x, y)),
+        size: winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(w, h)),
     }
 }
 
@@ -1033,7 +1042,7 @@ impl Running {
                 Ok(Err(e)) => return Err(format!("the check page wouldn't open ({e})")),
                 Err(_) => return Err("the check page wouldn't open".into()),
             };
-            let _ = view.set_bounds(wry::Rect { position: (0.0, 0.0).into(), size: (WEBCHECK_CARD_W, WEBCHECK_CARD_H).into() });
+            let _ = view.set_bounds(webcheck_rect(0.0, 0.0, WEBCHECK_CARD_W, WEBCHECK_CARD_H));
             fixed.show_all();
             window.hide();
             Ok(WebCheck { view, window, token_field: field.to_string(), started: now, last_poll: now, needs_tap: false, result })
