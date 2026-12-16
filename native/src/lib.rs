@@ -11,6 +11,8 @@ mod gnome_panel;
 mod images;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod login;
 mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
@@ -125,6 +127,10 @@ fn map_scroll_delta(delta: MouseScrollDelta, scale: f64, linux: bool) -> (f32, f
 pub fn run_mcp_bridge() -> Result<(), String> {
     mcp::run_cli_bridge()
 }
+
+/// the sign-in child process's flag and entry (see login.rs): `mochy --login <profile dir>` runs only that window and prints the captured cookie on stdout
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use login::{child_main as login_child, FLAG as LOGIN_FLAG};
 
 pub fn run() {
     tune_allocator();

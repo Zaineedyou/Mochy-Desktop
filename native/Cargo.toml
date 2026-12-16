@@ -65,6 +65,9 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # the webview monochrome's quick check runs in, the desktop's web check (like the phone's), not skipped in android/ios builds
 wry = "0.53"
+# the sign-in window's own loop in its child process, at wry's tao version so the window types match
+tao = "0.34"
+sha1 = "0.10"
 
 # on a phone the window is android's NativeActivity, which winit starts the app inside
 [target.'cfg(target_os = "android")'.dependencies]

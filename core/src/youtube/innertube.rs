@@ -1,4 +1,6 @@
+use crate::youtube::account::AccountSession;
 use crate::youtube::client::YouTubeClient;
+use crate::youtube::jsc::Solver;
 use crate::youtube::json::Json;
 use crate::youtube::models::*;
 use crate::youtube::proxy;
@@ -23,6 +25,12 @@ pub struct InnerTube {
     visitor_mint_lock: tokio::sync::Mutex<()>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     proxy_port: RwLock<u16>,
+    // the signed-in youtube session, when the person signed in (see account.rs); signed requests go out with it and signed streams come from the web player
+    account: RwLock<Option<Arc<AccountSession>>>,
+    premium: RwLock<Option<bool>>,
+    solver: std::sync::OnceLock<Arc<Solver>>,
+    // where the account session file and the solver's player cache live (the current profile's folder, handed over at startup)
+    account_dir: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl InnerTube {
@@ -49,6 +57,10 @@ impl InnerTube {
             visitor_mint_lock: tokio::sync::Mutex::new(()),
             stream_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
+            account: RwLock::new(None),
+            premium: RwLock::new(None),
+            solver: std::sync::OnceLock::new(),
+            account_dir: std::sync::OnceLock::new(),
         })
     }
 
@@ -89,6 +101,91 @@ impl InnerTube {
         *self.proxy_port.read().await
     }
 
+    fn account_dir_path(&self) -> std::path::PathBuf {
+        self.account_dir.get().cloned().unwrap_or_else(crate::profiles::base_dir)
+    }
+
+    // loads the saved signed-in session from the profile's folder, once at startup
+    pub async fn init_account(&self, dir: std::path::PathBuf) {
+        let _ = self.account_dir.set(dir.clone());
+        if let Some(session) = AccountSession::load(&dir) {
+            *self.account.write().await = Some(Arc::new(session));
+        }
+    }
+
+    fn solver_arc(&self) -> Arc<Solver> {
+        self.solver.get_or_init(|| Arc::new(Solver::new(&self.account_dir_path()))).clone()
+    }
+
+    pub async fn account(&self) -> Option<Arc<AccountSession>> {
+        self.account.read().await.clone()
+    }
+
+    // signs in with a captured cookie jar: validates it against youtube.com, keeps the
+    // replaced cookies it answers with, saves the session and warms the stream solver
+    pub async fn set_account_cookie(&self, cookie: &str) -> Result<(), String> {
+        let session = crate::youtube::account::session_from_cookie(&self.play_http(), cookie).await?;
+        let dir = self.account_dir_path();
+        let _ = session.save(&dir);
+        *self.account.write().await = Some(Arc::new(session));
+        *self.premium.write().await = None;
+        self.stream_cache.write().await.clear();
+        let solver = self.solver_arc();
+        let http = self.play_http();
+        tokio::spawn(async move {
+            if let Err(e) = solver.warm(&http).await {
+                eprintln!("[jsc] solver warm-up failed: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn sign_out(&self) {
+        *self.account.write().await = None;
+        *self.premium.write().await = None;
+        self.stream_cache.write().await.clear();
+        AccountSession::remove(&self.account_dir_path());
+    }
+
+    // (signed in, premium when known): asks once per sign-in whether the account has Premium
+    pub async fn account_state(&self) -> (bool, Option<bool>) {
+        let Some(session) = self.account().await else { return (false, None) };
+        if let Some(p) = *self.premium.read().await {
+            return (true, Some(p));
+        }
+        let premium = self.is_premium(&session).await.ok();
+        if let Some(p) = premium {
+            *self.premium.write().await = Some(p);
+        }
+        (true, premium)
+    }
+
+    // whether the account has YouTube Premium, read from the YouTube top bar logo, the way yt-dlp does
+    async fn is_premium(&self, _session: &AccountSession) -> Result<bool, String> {
+        let web = YouTubeClient::WEB;
+        let resp = self.post("browse", &web, json!({ "browseId": "FEwhat_to_watch" }), &[]).await?;
+        let logo = resp.get("topbar").get("desktopTopbarRenderer").get("logo").get("topbarLogoRenderer");
+        let icon = logo.get("iconImage").get("iconType").string().unwrap_or_default();
+        let tooltip = logo.get("tooltipText").text().unwrap_or_default();
+        Ok(icon == "YOUTUBE_PREMIUM_LOGO" || tooltip.to_lowercase().contains("premium"))
+    }
+
+    // applies a response's youtube.com-wide set-cookie replacements to the stored session, as an open tab would take them
+    async fn apply_set_cookies(&self, headers: &reqwest::header::HeaderMap) {
+        let lines: Vec<String> = headers.get_all("set-cookie").iter().filter_map(|c| c.to_str().ok().map(str::to_owned)).collect();
+        if lines.is_empty() {
+            return;
+        }
+        let held = { self.account.read().await.clone() };
+        if let Some(acc) = held {
+            if let Some(rotated) = acc.updated(&lines) {
+                let arc = Arc::new(rotated);
+                let _ = arc.save(&self.account_dir_path());
+                *self.account.write().await = Some(arc);
+            }
+        }
+    }
+
     pub async fn ensure_visitor_data(&self) -> Option<String> {
         if let Some(existing) = self.visitor_data.read().await.clone() {
             return Some(existing);
@@ -127,6 +224,12 @@ impl InnerTube {
 
     async fn visitor_for(&self, client: &YouTubeClient) -> Option<String> {
         if !client.own_visitor_id {
+            // signed-in requests carry the sign-in browser's visitor id, as the site's do, not an anonymous visitor's
+            if let Some(session) = self.account().await {
+                if let Some(v) = session.visitor_data.clone().filter(|v| !v.is_empty()) {
+                    return Some(v);
+                }
+            }
             return self.ensure_visitor_data().await;
         }
         if let Some(existing) = self.own_visitor_ids.read().await.get(client.name).cloned() {
@@ -215,11 +318,21 @@ impl InnerTube {
             req = req.header("X-Goog-Visitor-Id", v);
         }
 
+        // signed-in requests carry the session, as the web client's do (cookie, SAPISIDHASH and which account)
+        if let Some(session) = self.account().await {
+            for (k, v) in session.headers(client.api_origin) {
+                req = req.header(k, v);
+            }
+        }
+
         let resp = req
             .json(&body)
             .send()
             .await
             .map_err(|e| format!("Network error: {}", e))?;
+
+        // Google replaces session cookies as they're used; take the new ones like an open tab would
+        self.apply_set_cookies(resp.headers()).await;
 
         let status = resp.status();
         if !status.is_success() {
@@ -1183,6 +1296,24 @@ impl InnerTube {
         }
 
         let mut reasons = Vec::new();
+        // signed in, the web player's own streams are tried first: they serve the whole song, and the anonymous clients below increasingly only serve its start
+        if let Some(session) = self.account().await {
+            match self.stream_signed(&session, video_id, prefer_high_quality, quality).await {
+                Ok(info) => {
+                    let mut cache = self.stream_cache.write().await;
+                    cache.retain(|_, v| v.expires_at_unix > now_unix);
+                    while cache.len() >= 48 {
+                        let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+                            break;
+                        };
+                        cache.remove(&oldest);
+                    }
+                    cache.insert(video_id.to_string(), info.clone());
+                    return Ok(info);
+                }
+                Err(why) => reasons.push(format!("signed-in: {why}")),
+            }
+        }
         let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
         let port = self.get_proxy_port().await;
 
@@ -1335,6 +1466,134 @@ impl InnerTube {
         let moov_end = proxy::patch_fmp4_init(&mut buf)?;
         buf.truncate(moov_end);
         Some(buf)
+    }
+
+    // the signed-in web player's stream for a song: the player script's signature
+    // timestamp prepares it, and its sig/n challenges are solved with the cached solver
+    async fn stream_signed(&self, session: &AccountSession, video_id: &str, prefer_high_quality: bool, quality: Option<&str>) -> Result<StreamInfo, String> {
+        let solver = self.solver_arc();
+        let player = solver.player(&self.play_http()).await?;
+        let remix = &YouTubeClient::WEB_REMIX;
+        let body = json!({
+            "context": {"client": {"clientName": "WEB_REMIX", "clientVersion": remix.version, "hl": "en", "gl": "US"}},
+            "videoId": video_id,
+            "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let mut req = self
+            .play_http()
+            .post("https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", YouTubeClient::WEB_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("X-Goog-Api-Format-Version", "1")
+            .header("X-YouTube-Client-Name", remix.id)
+            .header("X-YouTube-Client-Version", remix.version);
+        for (k, v) in session.headers("https://music.youtube.com") {
+            req = req.header(k, v);
+        }
+        if let Some(v) = self.visitor_for(remix).await {
+            req = req.header("X-Goog-Visitor-Id", v);
+        }
+        let resp = req.json(&body).send().await.map_err(|e| e.to_string())?;
+        self.apply_set_cookies(resp.headers()).await;
+        let resp = resp.error_for_status().map_err(|e| e.to_string())?;
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let resp = Json::from_slice(&bytes)?;
+        let playability = resp.get("playabilityStatus");
+        let status = playability.get("status").string().unwrap_or_else(|| "UNKNOWN".to_string());
+        if status != "OK" {
+            return Err(playability.get("reason").string().unwrap_or(status));
+        }
+        let streaming = resp.get("streamingData");
+        let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        let expires_at_unix = now_unix + streaming.get("expiresInSeconds").int().unwrap_or(21_540) - 60;
+        let loudness = resp.get("playerConfig").get("audioConfig").get("loudnessDb").double();
+        let port = self.get_proxy_port().await;
+        // an RSS podcast episode's file is hosted by the feed itself and plays as-is, no challenges
+        if resp.get("videoDetails").get("isExternallyHostedPodcast").bool() == Some(true) {
+            let f = streaming.get("formats").array().first().ok_or_else(|| "RSS episode without a file".to_string())?;
+            let url = f.get("url").string().ok_or_else(|| "RSS episode without a file URL".to_string())?;
+            let mime = f.get("mimeType").string().unwrap_or_default();
+            let size = f.get("contentLength").int().and_then(|n| u64::try_from(n).ok());
+            return Ok(StreamInfo {
+                url,
+                proxy_url: format!("http://127.0.0.1:{}/stream/{}", port, video_id),
+                headers: remix.stream_headers(),
+                codec: "AAC".into(),
+                sample_rate: f.get("audioSampleRate").int(),
+                bitrate: f.get("bitrate").int(),
+                loudness_db: loudness,
+                expires_at_unix,
+                is_hls: false,
+                approx_duration: f.get("approxDurationMs").double().map(|ms| ms / 1000.0),
+                format_label: "AAC".into(),
+                content_length: size,
+                mime_type: (!mime.is_empty()).then_some(mime),
+                patched_init: None,
+            });
+        }
+        let formats = streaming.get("adaptiveFormats").array();
+        let high = prefer_high_quality || matches!(quality, Some("high" | "auto"));
+        // Premium's Opus (774) first at high quality, as the web player offers it; otherwise AAC
+        let itags: &[i64] = if high { &[774, 141, 251, 140, 139] } else { &[141, 140, 139, 251] };
+        let picked = itags
+            .iter()
+            .find_map(|itag| formats.iter().find(|f| f.get("itag").int() == Some(*itag)))
+            .or_else(|| {
+                let mp4s: Vec<&Json> = formats.iter().filter(|f| f.get("mimeType").string().is_some_and(|m| m.starts_with("audio/mp4"))).collect();
+                if high { mp4s.iter().max_by_key(|f| f.get("bitrate").int().unwrap_or(0)) } else { mp4s.iter().min_by_key(|f| f.get("bitrate").int().unwrap_or(i64::MAX)) }.copied().or_else(|| formats.first())
+            })
+            .ok_or_else(|| "no audio stream in the web player response".to_string())?;
+        let mime = picked.get("mimeType").string().unwrap_or_default();
+        let codec = if mime.starts_with("audio/mp4") { "AAC" } else { "Opus" }.to_string();
+        // either a plain URL, or signatureCipher = s=<challenge>&sp=<param>&url=<url>
+        let (raw, cipher) = match picked.get("url").string() {
+            Some(u) => (u, None),
+            None => {
+                let c = picked.get("signatureCipher").string().ok_or_else(|| "format has no URL".to_string())?;
+                let parsed = url::Url::parse(&format!("http://x/?{c}")).map_err(|e| e.to_string())?;
+                let get = |k: &str| parsed.query_pairs().find(|(kk, _)| kk == k).map(|(_, v)| v.into_owned());
+                let u = get("url").ok_or_else(|| "cipher has no url".to_string())?;
+                let s = get("s").ok_or_else(|| "cipher has no signature".to_string())?;
+                (u, Some((s, get("sp").unwrap_or_else(|| "signature".into()))))
+            }
+        };
+        let mut url = url::Url::parse(&raw).map_err(|e| e.to_string())?;
+        let n = url.query_pairs().find(|(k, _)| k == "n").map(|(_, v)| v.into_owned());
+        let (n_out, sig_out) = solver.solve(&player, n, cipher.as_ref().map(|(s, _)| s.clone())).await?;
+        {
+            let mut pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+            if let Some(n) = &n_out {
+                pairs.iter_mut().filter(|(k, _)| k == "n").for_each(|(_, v)| *v = n.clone());
+            }
+            if let (Some(sig), Some((_, sp))) = (&sig_out, &cipher) {
+                pairs.push((sp.clone(), sig.clone()));
+            }
+            url.query_pairs_mut().clear().extend_pairs(pairs);
+        }
+        let sample_rate = picked.get("audioSampleRate").int();
+        let format_label = match sample_rate {
+            Some(sr) => format!("{} · {:.1} kHz", codec, (sr as f64) / 1000.0),
+            None => codec.clone(),
+        };
+        Ok(StreamInfo {
+            url: url.to_string(),
+            proxy_url: format!("http://127.0.0.1:{}/stream/{}", port, video_id),
+            headers: remix.stream_headers(),
+            codec,
+            sample_rate,
+            bitrate: picked.get("bitrate").int(),
+            loudness_db: picked.get("loudnessDb").double().or(loudness),
+            expires_at_unix,
+            is_hls: false,
+            approx_duration: picked.get("approxDurationMs").double().map(|ms| ms / 1000.0),
+            format_label,
+            content_length: picked.get("contentLength").int().and_then(|n| u64::try_from(n).ok()),
+            mime_type: (!mime.is_empty()).then_some(mime),
+            patched_init: None,
+        })
     }
 
     fn pick_stream(

@@ -124,6 +124,8 @@ pub enum Reply {
     Settings(AppSettings),
     Storage(StorageStats),
     Toast(String),
+    // youtube music sign-in state for the integrations page
+    YtAccount { signed_in: bool, premium: Option<bool> },
     // every speaker this computer has, for the device output page
     Outputs(Vec<crate::audio::OutputChoice>),
     Integration(IntegrationNews),
@@ -330,6 +332,11 @@ enum Request {
     ModuleRemove(String),
     ModuleMonoAddServer(String),
     ModuleMonoRemoveServer(String),
+    YtSignIn,
+    YtSignOut,
+    YtAccount,
+    // the sign-in window's answer, sent back in by its own thread
+    YtLoginOutcome(Option<Result<String, String>>),
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
@@ -400,6 +407,36 @@ impl WebCheckBridge {
     }
 }
 
+// runs the youtube sign-in window (a child process, see login.rs) and sends its outcome back in as a request; nowhere to run it on a phone, so the flow just ends there
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn spawn_yt_login(tx: tokio::sync::mpsc::UnboundedSender<Request>, dir: std::path::PathBuf) {
+    crate::login::spawn(dir, move |outcome| {
+        let mapped = match outcome {
+            crate::login::Outcome::Cookie(c) => Some(Ok(c)),
+            crate::login::Outcome::Failed(e) => Some(Err(e)),
+            crate::login::Outcome::Cancelled => None,
+        };
+        let _ = tx.send(Request::YtLoginOutcome(mapped));
+    });
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn spawn_yt_login(tx: tokio::sync::mpsc::UnboundedSender<Request>, _dir: std::path::PathBuf) {
+    let _ = tx.send(Request::YtLoginOutcome(None));
+}
+
+// deletes the sign-in window's webview profile (the app keeps its own copy of the session)
+async fn yt_forget_profile(dir: std::path::PathBuf) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = tokio::task::spawn_blocking(move || crate::login::forget(&dir)).await;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = dir;
+    }
+}
+
 // what monochrome's requests say they are, under mochy's own name and version
 fn mono_user_agent() -> String {
     format!("Mochy/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
@@ -431,6 +468,7 @@ impl Backend {
                     let lyrics = LyricsService::new(innertube.clone());
                     let recommender = Recommender::new(innertube.clone());
                     let library = Library::new();
+                    innertube.init_account(library.data_dir()).await;
                     let local = LocalMusic::new(&library.data_dir());
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
                     // monochrome's quick check runs in a webview on the window thread; this is how the backend asks for it
@@ -569,6 +607,7 @@ impl Backend {
 
                     while let Some(request) = incoming.recv().await {
                         let mods = mods.clone();
+                        let req_loop = req_loop.clone();
                         let webcheck_fn = webcheck_fn.clone();
                         let recommender = recommender.clone();
                         let image_gate = image_gate.clone();
@@ -1350,6 +1389,47 @@ impl Backend {
                                     let _ = modules::save(&library.data_dir(), &list);
                                     Some(Reply::Modules(list.clone()))
                                 }
+                                Request::YtAccount => {
+                                    let (signed_in, premium) = innertube.account_state().await;
+                                    Some(Reply::YtAccount { signed_in, premium })
+                                }
+                                Request::YtSignIn => {
+                                    spawn_yt_login(req_loop.clone(), library.data_dir().join("google-login-profile"));
+                                    None
+                                }
+                                Request::YtLoginOutcome(outcome) => {
+                                    let refreshed = |innertube: &Arc<InnerTube>| {
+                                        let innertube = innertube.clone();
+                                        async move {
+                                            let (signed_in, premium) = innertube.account_state().await;
+                                            Reply::YtAccount { signed_in, premium }
+                                        }
+                                    };
+                                    match outcome {
+                                        Some(Ok(cookie)) => match innertube.set_account_cookie(&cookie).await {
+                                            Ok(()) => {
+                                                yt_forget_profile(library.data_dir().join("google-login-profile")).await;
+                                                let _ = outgoing.send(refreshed(&innertube).await);
+                                                Some(Reply::Toast("Signed in to YouTube Music.".into()))
+                                            }
+                                            Err(e) => {
+                                                let _ = outgoing.send(refreshed(&innertube).await);
+                                                Some(Reply::Toast(format!("YouTube sign-in failed: {e}")))
+                                            }
+                                        },
+                                        Some(Err(e)) => {
+                                            let _ = outgoing.send(refreshed(&innertube).await);
+                                            Some(Reply::Toast(format!("YouTube sign-in window failed: {e}")))
+                                        }
+                                        None => Some(refreshed(&innertube).await),
+                                    }
+                                }
+                                Request::YtSignOut => {
+                                    innertube.sign_out().await;
+                                    yt_forget_profile(library.data_dir().join("google-login-profile")).await;
+                                    let _ = outgoing.send(Reply::YtAccount { signed_in: false, premium: None });
+                                    Some(Reply::Toast("Signed out of YouTube Music.".into()))
+                                }
                                 Request::Profile(edit) => {
                                     let news = tokio::task::spawn_blocking(move || match edit {
                                         ProfileEdit::Create(name) => profiles::create(&name).map(|_| ProfileNews::Changed(profiles::load())).unwrap_or_else(ProfileNews::Failed),
@@ -1487,6 +1567,18 @@ impl Backend {
 
     pub fn module_mono_remove_server(&self, url: String) {
         let _ = self.requests.send(Request::ModuleMonoRemoveServer(url));
+    }
+
+    pub fn yt_sign_in(&self) {
+        let _ = self.requests.send(Request::YtSignIn);
+    }
+
+    pub fn yt_sign_out(&self) {
+        let _ = self.requests.send(Request::YtSignOut);
+    }
+
+    pub fn yt_account(&self) {
+        let _ = self.requests.send(Request::YtAccount);
     }
 
     // a site check the backend is waiting on, for the window to run in its webview

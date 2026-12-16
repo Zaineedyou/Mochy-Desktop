@@ -1,5 +1,7 @@
+pub mod account;
 pub mod client;
 pub mod innertube;
+pub mod jsc;
 pub mod json;
 pub mod models;
 pub mod proxy;

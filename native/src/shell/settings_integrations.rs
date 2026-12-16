@@ -49,6 +49,11 @@ pub(crate) struct IntegrationsUi {
     lfm_secret: String,
     pub lastfm_waiting: bool,
     pub lb_checking: bool,
+    // the youtube music sign-in state, asked for once when the hub opens
+    yt_signed_in: bool,
+    yt_premium: Option<bool>,
+    yt_signing_in: bool,
+    yt_asked: bool,
 }
 
 impl IntegrationsUi {
@@ -65,7 +70,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     if ui.clicked(id("int-back")) {
         shell.settings_ui.integrations.sub = None;
     }
-    for (me, sub) in [("int-open-discord", "discord"), ("int-open-lastfm", "lastfm"), ("int-open-lb", "listenbrainz"), ("int-open-mcp", "mcp")] {
+    for (me, sub) in [("int-open-discord", "discord"), ("int-open-lastfm", "lastfm"), ("int-open-lb", "listenbrainz"), ("int-open-ytmusic", "ytmusic"), ("int-open-mcp", "mcp")] {
         if ui.clicked(id(me)) {
             shell.settings_ui.integrations.sub = Some(sub);
         }
@@ -74,6 +79,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         Some("discord") => discord_page(shell, ui, dirty),
         Some("lastfm") => lastfm_page(shell, ui, dirty),
         Some("listenbrainz") => listenbrainz_page(shell, ui, dirty),
+        Some("ytmusic") => ytmusic_page(shell, ui, dirty),
         Some("mcp") => mcp_page(shell, ui, dirty),
         _ => hub(shell, ui, dirty),
     }
@@ -99,6 +105,10 @@ fn load_fields(shell: &mut Shell) {
 }
 
 fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    if !shell.settings_ui.integrations.yt_asked {
+        shell.settings_ui.integrations.yt_asked = true;
+        shell.backend.yt_account();
+    }
     let s = &shell.settings;
     let discord_on = pref_bool(s, &["integrations", "discord", "enabled"], true);
     let (discord_line, discord_live) = match (discord_on, shell.backend.discord_status()) {
@@ -107,6 +117,20 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         (true, _) if discord_client_missing(shell) => ("Needs an application ID".to_string(), false),
         (true, _) => ("Waiting for the Discord app".to_string(), false),
     };
+    let yt_line = {
+        let f = &shell.settings_ui.integrations;
+        if f.yt_signing_in {
+            "Signing in...".to_string()
+        } else if f.yt_signed_in {
+            match f.yt_premium {
+                Some(true) => "Signed in · Premium".to_string(),
+                _ => "Signed in".to_string(),
+            }
+        } else {
+            "Not signed in".to_string()
+        }
+    };
+    let yt_live = shell.settings_ui.integrations.yt_signed_in;
     let lfm_user = pref_str(&shell.settings, &["integrations", "lastfm", "user"], "").to_string();
     let lb_user = pref_str(&shell.settings, &["integrations", "listenbrainz", "user"], "").to_string();
     let signed = |user: &str| if user.is_empty() { "Not connected".to_string() } else { format!("Signed in as {user}") };
@@ -147,6 +171,7 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .child(hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
         .child(hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty()))
         .child(hub_card(ui, "int-open-lb", "music", "ListenBrainz", signed(&lb_user), !lb_user.is_empty()))
+        .child(hub_card(ui, "int-open-ytmusic", "play", "YouTube Music", yt_line, yt_live))
         .child_if(!cfg!(target_os = "android"), || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
         .child(section_title("Scrobbling"))
         .child(card_group().child(r_scrob).child(row_divider()).child(r_at))
@@ -703,6 +728,49 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         page = page.child(status_card).child(setup_card);
     }
 
+    page
+}
+
+// the youtube music sign-in state from the backend
+pub(super) fn accept_yt_account(shell: &mut Shell, signed_in: bool, premium: Option<bool>) {
+    let f = &mut shell.settings_ui.integrations;
+    f.yt_signed_in = signed_in;
+    f.yt_premium = premium;
+    f.yt_signing_in = false;
+}
+
+fn ytmusic_page<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a> {
+    let f = &shell.settings_ui.integrations;
+    let (signed_in, premium, signing_in) = (f.yt_signed_in, f.yt_premium, f.yt_signing_in);
+    if ui.clicked(id("ytm-connect")) && !signing_in && !signed_in {
+        shell.settings_ui.integrations.yt_signing_in = true;
+        shell.backend.yt_sign_in();
+    }
+    if ui.clicked(id("ytm-disconnect")) {
+        shell.backend.yt_sign_out();
+    }
+    let account = if signed_in {
+        let label = match premium {
+            Some(true) => "Signed in · YouTube Premium",
+            _ => "Signed in to YouTube Music",
+        };
+        row()
+            .w_full()
+            .px(14.0)
+            .py(12.0)
+            .gap(12.0)
+            .align_center()
+            .child(light_badge("check"))
+            .child(text(label, bold(14.0, TEXT)).grow(1.0).min_w(0.0))
+            .child(action_pill(ui, id("ytm-disconnect"), "Sign out", true, false))
+    } else {
+        let label = if signing_in { "Waiting for you in the sign-in window..." } else { "Sign in to YouTube Music" };
+        row().p(12.0).child(action_pill(ui, id("ytm-connect"), label, false, true))
+    };
+    let note = "Signed-in playback uses your account, so songs play in full quality and your library follows you. The session stays on this computer.";
+    let mut page = col().w_full().gap(12.0).child(back_button(ui, id("int-back"), "Integrations")).child(page_title("YouTube Music"));
+    page = page.child(card_group().child(account));
+    page = page.child(text(note, font(13.0, TEXT_SECONDARY).line_height(1.45)).margin(12.0, 0.0, 0.0, 8.0));
     page
 }
 

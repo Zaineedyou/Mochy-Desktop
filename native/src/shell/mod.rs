@@ -807,6 +807,7 @@ impl Shell {
                 self.toast(msg);
             }
             Reply::Integration(news) => settings_integrations::accept(self, news),
+            Reply::YtAccount { signed_in, premium } => settings_integrations::accept_yt_account(self, signed_in, premium),
             Reply::Update(news) => self.accept_update(news),
             Reply::Profiles(news) => self.accept_profiles(news),
             Reply::Modules(list) => {

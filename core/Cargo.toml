@@ -28,3 +28,7 @@ if-addrs = "0.15"
 # already built for rustls, and the link's pairing and signed calls use its ecdh, hmac and sha-256
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 unicode-normalization = "0.1"
+# signed-in stream solving (the sig/n challenges on web player urls), in an embedded quickjs
+rquickjs = "0.14"
+crossbeam-channel = "0.5"
+sha1 = "0.10"
