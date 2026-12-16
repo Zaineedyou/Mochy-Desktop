@@ -17,6 +17,8 @@ pub(crate) struct ModulesUi {
     // the module whose page is open in the list, and the text fields' values while they're typed
     open: Option<String>,
     drafts: std::collections::HashMap<(String, String), String>,
+    // the link being added as a monochrome server
+    mono_link: String,
 }
 
 pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -111,7 +113,38 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     for (k, setting) in m.settings.iter().enumerate() {
         details = details.child(setting_row(shell, ui, m, setting, i, k));
     }
-    details = details.child(row().child(action_pill(ui, remove, "Remove", true, false)));
+    if mochy_core::modules::is_monochrome(m) {
+        // monochrome is built in and can't be removed, but the servers it plays from are the user's to add and take away
+        details = details.child(text("Servers", bold(13.0, TEXT)));
+        if let Some(state) = &m.monochrome {
+            for (j, server) in mochy_core::modules::mono_all_servers(state).iter().enumerate() {
+                let mut line = row().w_full().align_center().justify_between().child(text(server.name.clone(), font(12.5, TEXT_SECONDARY).lines(1)));
+                if !mochy_core::modules::mono_is_default_server(server) {
+                    let drop = id_pair("mod-monosrv", i, j);
+                    if ui.clicked(drop) {
+                        shell.backend.module_mono_remove_server(server.url.clone());
+                    }
+                    line = line.child(action_pill(ui, drop, "Remove", true, false));
+                }
+                details = details.child(line);
+            }
+        }
+        let mono_add = id_at("mod-mono-add", i);
+        let (mono_field, _, mono_submitted) = text_field(ui, id_at("mod-mono-link", i), &mut shell.modules.mono_link, TextFieldOpts { placeholder: "Paste a Monochrome server or site link", max_len: 300, icon: Some("link"), ..TextFieldOpts::default() });
+        let mono_ready = !shell.modules.mono_link.trim().is_empty();
+        if (ui.clicked(mono_add) || mono_submitted) && mono_ready {
+            shell.backend.module_mono_add_server(shell.modules.mono_link.trim().to_string());
+            shell.modules.mono_link.clear();
+        }
+        details = details.child(row().gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(mono_field)).child(action_pill(ui, mono_add, "Add server", false, mono_ready)));
+        let support = id_at("mod-mono-support", i);
+        if ui.clicked(support) {
+            mochy_core::integrations::open_in_browser(mochy_core::modules::MONO_DONATE_URL);
+        }
+        details = details.child(row().child(action_pill(ui, support, "Support Monochrome", false, false)));
+    } else {
+        details = details.child(row().child(action_pill(ui, remove, "Remove", true, false)));
+    }
     col().w_full().child(head).child(details)
 }
 

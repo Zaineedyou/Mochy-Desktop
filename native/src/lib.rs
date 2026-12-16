@@ -287,6 +287,87 @@ struct Running {
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
     awake: mac_activity::Awake,
+    // a site check running in a webview for the backend (monochrome's quick check), if one is running
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    webcheck: Option<WebCheck>,
+}
+
+// a module's site check running in a webview, out of sight while cloudflare passes it on its own and shown when it wants a tap (the phone's WebCheckRunner, in a desktop window)
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct WebCheck {
+    view: wry::WebView,
+    // on linux the webview lives in its own gtk window, since it can't live inside the wayland window
+    #[cfg(target_os = "linux")]
+    window: gtk::Window,
+    token_field: String,
+    started: Instant,
+    last_poll: Instant,
+    needs_tap: bool,
+    result: Arc<Mutex<Option<String>>>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WEBCHECK_POLL: Duration = Duration::from_millis(400);
+// long enough to open mochy and tap once the check shows, matching the backend's patience for it
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WEBCHECK_TIMEOUT: Duration = Duration::from_secs(90);
+// the check running quietly, out of sight, gets this long before it's given up on
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WEBCHECK_QUIET: Duration = Duration::from_secs(20);
+// cloudflare's check box size, so the page lays out the same hidden as shown
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WEBCHECK_CARD_W: f64 = 300.0;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const WEBCHECK_CARD_H: f64 = 65.0;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl WebCheck {
+    fn apply_visibility(&self, main_size: Option<(f64, f64)>) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.needs_tap {
+                self.window.show_all();
+                let _ = self.view.set_visible(true);
+            } else {
+                self.window.hide();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = self.view.set_visible(self.needs_tap);
+            if self.needs_tap {
+                if let Some((w, _)) = main_size {
+                    let x = ((w - WEBCHECK_CARD_W) / 2.0).max(0.0);
+                    let _ = self.view.set_bounds(wry::Rect { position: (x, 24.0).into(), size: (WEBCHECK_CARD_W, WEBCHECK_CARD_H).into() });
+                }
+            }
+        }
+    }
+}
+
+// the token field's value and how tall the page is, as [token, height]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn webcheck_read_script(field: &str) -> String {
+    let name = serde_json::to_string(field).unwrap_or_else(|_| "\"\"".into());
+    format!("(function(){{var f=document.getElementsByName({name})[0];return [f?f.value:'',document.body?document.body.scrollHeight:0];}})()")
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn webcheck_parse_read(raw: &str) -> (String, i64) {
+    fn go(text: &str, depth: u8) -> Option<(String, i64)> {
+        if depth > 3 {
+            return None;
+        }
+        match serde_json::from_str::<serde_json::Value>(text).ok()? {
+            serde_json::Value::Array(a) => Some((
+                a.first().and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+                a.get(1).and_then(serde_json::Value::as_i64).unwrap_or(0),
+            )),
+            serde_json::Value::String(s) => go(&s, depth + 1),
+            _ => None,
+        }
+    }
+    go(raw.trim(), 0).unwrap_or_default()
 }
 
 // the window hidden to the tray, and its size and maximised state for bringing it back the way it was
@@ -716,6 +797,19 @@ impl ApplicationHandler for App {
         r.awake.set(r.shell.playing());
         let now = Instant::now();
         r.check_long_press(now);
+        // a site check (monochrome's quick check) runs its webview from here, on the window's own thread, polling often until it hands its token over
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            r.pump_webcheck();
+            if r.webcheck.is_some() {
+                if r.dirty {
+                    r.dirty = false;
+                    r.queue_redraw();
+                }
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100)));
+                return;
+            }
+        }
         if cfg!(target_os = "linux") && !r.frame_stalled && r.redraw_pending_since.is_some_and(|at| now.saturating_duration_since(at) >= FRAME_STALL) {
             r.frame_stalled = true;
         }
@@ -910,7 +1004,121 @@ impl Running {
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            webcheck: None,
         })
+    }
+
+    // starts a webview for a site check the backend asked for, and polls it for cloudflare's token until it passes, is given up on, or runs out of time
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn start_webcheck(&mut self, url: &str, field: &str) -> Result<WebCheck, String> {
+        let result = Arc::new(Mutex::new(None));
+        let now = Instant::now();
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use wry::WebViewBuilderExtUnix;
+            gtk::init().map_err(|_| "gtk wouldn't start".to_string())?;
+            let window = gtk::Window::new(gtk::WindowType::Toplevel);
+            window.set_title("Monochrome check");
+            window.set_default_size(WEBCHECK_CARD_W as i32, WEBCHECK_CARD_H as i32);
+            window.set_resizable(false);
+            let fixed = gtk::Fixed::new();
+            window.add(&fixed);
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wry::WebViewBuilder::new().with_url(url).with_transparent(true).with_visible(false).build_gtk(&fixed)
+            }));
+            let view = match built {
+                Ok(Ok(view)) => view,
+                Ok(Err(e)) => return Err(format!("the check page wouldn't open ({e})")),
+                Err(_) => return Err("the check page wouldn't open".into()),
+            };
+            let _ = view.set_bounds(wry::Rect { position: (0.0, 0.0).into(), size: (WEBCHECK_CARD_W, WEBCHECK_CARD_H).into() });
+            fixed.show_all();
+            window.hide();
+            Ok(WebCheck { view, window, token_field: field.to_string(), started: now, last_poll: now, needs_tap: false, result })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let window = self.window.clone().ok_or_else(|| "there's no window to show the check in".to_string())?;
+            let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wry::WebViewBuilder::new().with_url(url).with_transparent(true).with_visible(false).build_as_child(&*window)
+            }));
+            let view = match built {
+                Ok(Ok(view)) => view,
+                Ok(Err(e)) => return Err(format!("the check page wouldn't open ({e})")),
+                Err(_) => return Err("the check page wouldn't open".into()),
+            };
+            let _ = view.set_visible(false);
+            Ok(WebCheck { view, token_field: field.to_string(), started: now, last_poll: now, needs_tap: false, result })
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn pump_webcheck(&mut self) {
+        if self.webcheck.is_none() {
+            if let Some((url, field)) = self.shell.webcheck_take() {
+                match self.start_webcheck(&url, &field) {
+                    Ok(w) => self.webcheck = Some(w),
+                    Err(e) => {
+                        diag::log(&format!("web check couldn't start ({e})"));
+                        self.shell.webcheck_deliver("");
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if self.webcheck.is_some() {
+            // gtk runs its own loop beside winit's; the check page's timers and widget need it advanced while it runs
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
+        let main_size = self.window.as_ref().map(|w| {
+            let s = w.inner_size();
+            (s.width as f64, s.height as f64)
+        });
+        let mut deliver: Option<String> = None;
+        if let Some(w) = &mut self.webcheck {
+            let elapsed = w.started.elapsed();
+            let raw = w.result.lock().ok().and_then(|mut slot| slot.take());
+            let mut token = String::new();
+            if let Some(raw) = raw {
+                let (found, height) = webcheck_parse_read(&raw);
+                if !found.is_empty() {
+                    // the check passed on its own; its token is all the backend needs
+                    token = found;
+                } else {
+                    // the page is empty while the check runs quietly, anything taller is the check showing itself for a tap
+                    let tap = height > 8;
+                    if tap != w.needs_tap {
+                        w.needs_tap = tap;
+                        w.apply_visibility(main_size);
+                    }
+                }
+            }
+            if !token.is_empty() {
+                deliver = Some(token);
+            } else if elapsed >= WEBCHECK_TIMEOUT {
+                deliver = Some(String::new());
+            } else if !w.needs_tap && elapsed >= WEBCHECK_QUIET {
+                // out of sight nobody can tap it, so the backend tries again later instead of holding a webview
+                deliver = Some(String::new());
+            } else if w.last_poll.elapsed() >= WEBCHECK_POLL {
+                w.last_poll = Instant::now();
+                let slot = w.result.clone();
+                let _ = w.view.evaluate_script_with_callback(&webcheck_read_script(&w.token_field), move |raw| {
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = Some(raw);
+                    }
+                });
+            }
+        }
+        if let Some(token) = deliver {
+            // letting the webview go first, then the backend is told, so a song can start on it straight away
+            self.webcheck = None;
+            self.shell.webcheck_deliver(&token);
+        }
     }
 
     fn is_hidden(&self) -> bool {

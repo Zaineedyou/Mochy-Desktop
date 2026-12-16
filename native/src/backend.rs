@@ -328,6 +328,8 @@ enum Request {
     ConvPickRate,
     ModuleSave(Module),
     ModuleRemove(String),
+    ModuleMonoAddServer(String),
+    ModuleMonoRemoveServer(String),
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
@@ -344,6 +346,56 @@ pub struct Backend {
     library_replies: mpsc::Receiver<LibraryReply>,
     link_replies: mpsc::Receiver<LinkReply>,
     mcp_commands: mpsc::Receiver<crate::mcp::McpCommand>,
+    webcheck: Arc<WebCheckBridge>,
+}
+
+// the bridge between the backend thread and the window's webview for a module's site check (monochrome's quick
+// check): the backend asks, the window runs the page and hands back cloudflare's token, like the phone's webcheck does
+pub struct WebCheckBridge {
+    wake: Wake,
+    request: std::sync::Mutex<Option<(String, String)>>,
+    sender: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>>,
+}
+
+impl WebCheckBridge {
+    pub fn new(wake: Wake) -> Self {
+        Self { wake, request: std::sync::Mutex::new(None), sender: std::sync::Mutex::new(None) }
+    }
+
+    // blocks the calling (backend) thread until the window delivers a token or the check runs out of time
+    pub fn run(&self, url: &str, field: &str) -> Option<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Ok(mut slot) = self.sender.lock() {
+            *slot = Some(tx);
+        }
+        if let Ok(mut slot) = self.request.lock() {
+            *slot = Some((url.to_string(), field.to_string()));
+        }
+        (self.wake)();
+        match rx.recv_timeout(Duration::from_secs(95)) {
+            Ok(token) if !token.is_empty() => Some(token),
+            _ => None,
+        }
+    }
+
+    // the window side: a check waiting to run, if any
+    pub fn take_request(&self) -> Option<(String, String)> {
+        self.request.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    // the window side: hand the token (or an empty string for a check that didn't pass) back to the backend thread
+    pub fn deliver(&self, token: &str) {
+        if let Ok(mut slot) = self.sender.lock() {
+            if let Some(tx) = slot.take() {
+                let _ = tx.send(token.to_string());
+            }
+        }
+    }
+}
+
+// what monochrome's requests say they are, under mochy's own name and version
+fn mono_user_agent() -> String {
+    format!("Mochy/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
 }
 
 impl Backend {
@@ -362,6 +414,8 @@ impl Backend {
         let (link_outgoing, link_replies) = mpsc::channel();
         let (mcp_tx, mcp_commands) = mpsc::channel();
         let req_loop = requests.clone();
+        let webcheck = Arc::new(WebCheckBridge::new(wake.clone()));
+        let webcheck_in_thread = webcheck.clone();
         std::thread::Builder::new()
             .name("mochy-backend".into())
             .spawn(move || {
@@ -372,6 +426,11 @@ impl Backend {
                     let library = Library::new();
                     let local = LocalMusic::new(&library.data_dir());
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
+                    // monochrome's quick check runs in a webview on the window thread; this is how the backend asks for it
+                    let webcheck_fn: modules::WebCheckFn = {
+                        let bridge = webcheck_in_thread.clone();
+                        Arc::new(move || bridge.run(modules::MONO_CHECK_URL, modules::MONO_TURNSTILE_FIELD))
+                    };
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
                     let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
@@ -503,6 +562,7 @@ impl Backend {
 
                     while let Some(request) = incoming.recv().await {
                         let mods = mods.clone();
+                        let webcheck_fn = webcheck_fn.clone();
                         let recommender = recommender.clone();
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
@@ -617,7 +677,23 @@ impl Backend {
                                     let mut result = linked_or_local(&link, &local, &song).await;
                                     if song.source.is_none() {
                                         for module in &sources {
-                                            if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                            // monochrome keeps state of its own (servers, its quick-check session), so it is asked with a copy whose state is written back either way
+                                            let found = if modules::is_monochrome(module) {
+                                                let mut mine = module.clone();
+                                                let found = modules::find_stream_mono(&innertube.http, &mut mine, &track_of(&song), &mono_user_agent(), &webcheck_fn).await;
+                                                let mut list = mods.write().await;
+                                                if let Some(slot) = list.iter_mut().find(|m| m.id == mine.id) {
+                                                    // keep whatever the switch says now; only monochrome's own state moved
+                                                    let enabled = slot.enabled;
+                                                    *slot = mine;
+                                                    slot.enabled = enabled;
+                                                }
+                                                let _ = modules::save(&library.data_dir(), &list);
+                                                found
+                                            } else {
+                                                modules::find_stream(&innertube.http, module, &track_of(&song)).await
+                                            };
+                                            if let Some(found) = found {
                                                 if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
                                                     let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
                                                 }
@@ -1231,6 +1307,33 @@ impl Backend {
                                     let _ = modules::save(&library.data_dir(), &list);
                                     Some(Reply::Modules(list.clone()))
                                 }
+                                Request::ModuleMonoAddServer(link) => {
+                                    let mut list = mods.write().await;
+                                    match list.iter_mut().find(|m| modules::is_monochrome(m)) {
+                                        None => Some(Reply::Toast("Monochrome isn't in the modules list.".into())),
+                                        Some(slot) => {
+                                            let state = slot.monochrome.get_or_insert_with(modules::MonochromeState::default);
+                                            match modules::mono_add_server(&innertube.http, &mono_user_agent(), state, &link).await {
+                                                Ok(name) => {
+                                                    let _ = modules::save(&library.data_dir(), &list);
+                                                    let _ = outgoing.send(Reply::Toast(format!("Added {name}.")));
+                                                    Some(Reply::Modules(list.clone()))
+                                                }
+                                                Err(message) => Some(Reply::Toast(message)),
+                                            }
+                                        }
+                                    }
+                                }
+                                Request::ModuleMonoRemoveServer(url) => {
+                                    let mut list = mods.write().await;
+                                    if let Some(slot) = list.iter_mut().find(|m| modules::is_monochrome(m)) {
+                                        if let Some(state) = &mut slot.monochrome {
+                                            modules::mono_remove_server(state, &url);
+                                        }
+                                    }
+                                    let _ = modules::save(&library.data_dir(), &list);
+                                    Some(Reply::Modules(list.clone()))
+                                }
                                 Request::Profile(edit) => {
                                     let news = tokio::task::spawn_blocking(move || match edit {
                                         ProfileEdit::Create(name) => profiles::create(&name).map(|_| ProfileNews::Changed(profiles::load())).unwrap_or_else(ProfileNews::Failed),
@@ -1288,7 +1391,7 @@ impl Backend {
             })
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
         let discord = Discord::start(option_env!("DISCORD_CLIENT_ID").unwrap_or_default().to_string());
-        Ok(Self { requests, discord, replies, library_replies, link_replies, mcp_commands })
+        Ok(Self { requests, discord, replies, library_replies, link_replies, mcp_commands, webcheck })
     }
 
     pub fn home(&self) {
@@ -1360,6 +1463,23 @@ impl Backend {
 
     pub fn module_remove(&self, id: String) {
         let _ = self.requests.send(Request::ModuleRemove(id));
+    }
+
+    pub fn module_mono_add_server(&self, link: String) {
+        let _ = self.requests.send(Request::ModuleMonoAddServer(link));
+    }
+
+    pub fn module_mono_remove_server(&self, url: String) {
+        let _ = self.requests.send(Request::ModuleMonoRemoveServer(url));
+    }
+
+    // a site check the backend is waiting on, for the window to run in its webview
+    pub fn webcheck_take(&self) -> Option<(String, String)> {
+        self.webcheck.take_request()
+    }
+
+    pub fn webcheck_deliver(&self, token: &str) {
+        self.webcheck.deliver(token);
     }
 
     pub fn more(&self, seed: &str, continuation: Option<String>) {
@@ -1894,6 +2014,7 @@ fn track_of(song: &SongItem) -> modules::Track {
     modules::Track {
         title: song.title.clone(),
         artist: song.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
+        artists: song.artists.iter().map(|a| a.name.clone()).collect(),
         album: song.album.as_ref().map(|a| a.name.clone()),
         duration_secs: song.duration,
     }
@@ -1960,9 +2081,9 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
     let info = StreamInfo {
         url: found.url,
         proxy_url: String::new(),
-        headers: Default::default(),
+        headers: found.headers.iter().cloned().collect(),
         codec: codec.clone(),
-        sample_rate: None,
+        sample_rate: found.sample_rate.map(|r| r as i64),
         bitrate: None,
         loudness_db: None,
         expires_at_unix: 0,

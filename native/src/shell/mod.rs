@@ -298,6 +298,15 @@ impl Metrics {
 }
 
 impl Shell {
+    // a site check (monochrome's quick check) the backend is waiting on, and its answer, for the window's webview
+    pub fn webcheck_take(&self) -> Option<(String, String)> {
+        self.backend.webcheck_take()
+    }
+
+    pub fn webcheck_deliver(&self, token: &str) {
+        self.backend.webcheck_deliver(token);
+    }
+
     pub fn new(_gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
         let backend = Backend::start(wake.clone())?;
         backend.home();

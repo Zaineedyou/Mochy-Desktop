@@ -63,6 +63,12 @@ unicode-normalization = "0.1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # file dialog for choosing a playlist cover picture, and xdg-portal avoids pulling gtk or wayland on linux
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+# the webview monochrome's quick check runs in, the desktop's web check (like the phone's), not skipped in android/ios builds
+wry = "0.53"
+
+# the check window is a gtk window on linux, where a webview can't live inside the wayland window; wry pulls the same gtk for its own webview
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 
 # on a phone the window is android's NativeActivity, which winit starts the app inside
 [target.'cfg(target_os = "android")'.dependencies]
