@@ -85,9 +85,13 @@ fn ensure_xwayland() -> Option<String> {
 pub fn spawn(profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
     #[cfg(target_os = "linux")]
     let x11_display = x11_login_display();
+    // the child's stderr goes to a sibling log file instead of the void: when the
+    // sign-in window dies unexpectedly its last lines are the only explanation there is
+    let stderr_path = profile_dir.with_extension("login-stderr.log");
     std::thread::Builder::new()
         .name("login".into())
         .spawn(move || {
+            let stderr_file = |p: &std::path::Path| std::fs::File::create(p).ok().map(std::process::Stdio::from);
             let res = std::env::current_exe().and_then(|exe| {
                 let mut cmd = std::process::Command::new(exe);
                 // WebKitGTK renders a blank page (or none) on some Linux drivers, NVIDIA
@@ -106,7 +110,7 @@ pub fn spawn(profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) 
                 cmd.arg(FLAG)
                     .arg(&profile_dir)
                     .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stderr(stderr_file(&stderr_path).unwrap_or(std::process::Stdio::null()))
                     .output()
             });
             done(match res {
@@ -121,7 +125,14 @@ pub fn spawn(profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) 
                     } else if line == "cancelled" {
                         Outcome::Cancelled
                     } else {
-                        Outcome::Failed(format!("sign-in window exited unexpectedly ({})", out.status))
+                        let tail = std::fs::read_to_string(&stderr_path)
+                            .map(|t| t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().chars().take(200).collect::<String>())
+                            .unwrap_or_default();
+                        Outcome::Failed(if tail.is_empty() {
+                            format!("sign-in window exited unexpectedly ({})", out.status)
+                        } else {
+                            format!("sign-in window exited unexpectedly ({}): {tail}", out.status)
+                        })
                     }
                 }
             })
@@ -137,6 +148,11 @@ pub fn child_main(profile_dir: PathBuf) {
         Ok(Outcome::Failed(e)) => println!("failed {e}"),
         Err(e) => println!("failed {e}"),
     }
+    // leave at once: running the destructors from here is how a closing GTK/X11
+    // window turns an ordinary cancel into an abort the parent sees instead
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0);
 }
 
 /// Put the webview in its window. On Linux it goes in the GTK box tao made for it:
@@ -261,6 +277,7 @@ fn run(profile_dir: PathBuf) -> Result<Outcome, String> {
     // sit there looking broken. After landing, the store is asked again for a few
     // seconds before the flow is left alone.
     let mut rechecking: Option<u32> = None;
+    let mut reloaded = false;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -291,6 +308,14 @@ fn run(profile_dir: PathBuf) -> Result<Outcome, String> {
                                 *flow = ControlFlow::Exit;
                             } else if n < 30 {
                                 rechecking = Some(n + 1);
+                                *flow = ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(300));
+                            } else if !reloaded {
+                                // A half-loaded sign-in page (its connect buttons still
+                                // "unavailable") recovers more often from a reload than
+                                // from waiting; try once, then leave the window to the user.
+                                reloaded = true;
+                                let _ = webview.reload();
+                                rechecking = Some(0);
                                 *flow = ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(300));
                             } else {
                                 // Still signed out, whatever the page says: the user can
