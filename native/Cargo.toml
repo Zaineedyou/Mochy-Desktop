@@ -84,7 +84,7 @@ cc = "1"
 winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = "0.28.0"
+tray-icon = "0.26"
 # the system media controls, so the taskbar, the media keys and other media apps see what's playing
 souvlaki = { version = "0.9.3", default-features = false }
 
