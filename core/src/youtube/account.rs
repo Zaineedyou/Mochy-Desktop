@@ -194,7 +194,7 @@ pub async fn session_from_cookie(http: &reqwest::Client, cookie: &str) -> Result
     let mut session = AccountSession::new(cookie.to_owned(), session_index, page_id);
     session.visitor_data = between(&html, "\"VISITOR_DATA\":\"", "\"").filter(|v| !v.is_empty()).map(str::to_owned);
     // keep what Google replaced while answering, like an open tab would
-    if let Some(rotated) = session.updated(&set_cookies) {
+    if let Some(rotated) = session.updated(set_cookies.iter().map(String::as_str)) {
         session = rotated;
     }
     Ok(session)

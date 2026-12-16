@@ -178,7 +178,7 @@ impl InnerTube {
         }
         let held = { self.account.read().await.clone() };
         if let Some(acc) = held {
-            if let Some(rotated) = acc.updated(&lines) {
+            if let Some(rotated) = acc.updated(lines.iter().map(String::as_str)) {
                 let arc = Arc::new(rotated);
                 let _ = arc.save(&self.account_dir_path());
                 *self.account.write().await = Some(arc);
