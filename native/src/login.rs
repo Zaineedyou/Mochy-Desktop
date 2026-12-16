@@ -35,8 +35,56 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// On a compositor that only speaks text-input v3 (Bellatrix's does), GTK3's
+/// input method speaks v2 and the sign-in page can never raise the on-screen
+/// keyboard — no typing, no sign-in. XWayland's XIM bridge speaks v3 to the
+/// compositor, so there the window goes through X11 instead. Detected once by
+/// asking the compositor what it advertises (wayland-info), overridable with
+/// MOCHY_LOGIN_X11=1/0.
+#[cfg(target_os = "linux")]
+fn x11_login_display() -> Option<String> {
+    match std::env::var("MOCHY_LOGIN_X11").ok().as_deref() {
+        Some("0") => return None,
+        Some(_) => return ensure_xwayland(),
+        None => {}
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return None;
+    }
+    static ONLY_V3: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let only_v3 = *ONLY_V3.get_or_init(|| {
+        let out = std::process::Command::new("wayland-info").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.contains("zwp_text_input_manager_v3") && !out.contains("zwp_text_input_manager_v2")
+    });
+    if only_v3 { ensure_xwayland() } else { None }
+}
+
+/// The display of a running Xwayland (-rootless), starting one on :99 first if
+/// Xwayland is installed and none is up yet. Left running afterwards: other
+/// sign-ins reuse it, and killing a shared X server under its clients is worse.
+#[cfg(target_os = "linux")]
+fn ensure_xwayland() -> Option<String> {
+    for n in [99, 98, 97] {
+        if std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists() {
+            return Some(format!(":{n}"));
+        }
+    }
+    let mut cmd = std::process::Command::new("Xwayland");
+    cmd.arg(":99").arg("-rootless").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn().ok()?;
+    for _ in 0..30 {
+        if std::path::Path::new("/tmp/.X11-unix/X99").exists() {
+            return Some(":99".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
 /// Show the sign-in window in a child process; `done` is called exactly once.
 pub fn spawn(profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
+    #[cfg(target_os = "linux")]
+    let x11_display = x11_login_display();
     std::thread::Builder::new()
         .name("login".into())
         .spawn(move || {
@@ -51,6 +99,9 @@ pub fn spawn(profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) 
                     cmd.env("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1")
                         .env("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
                         .env("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+                    if let Some(display) = &x11_display {
+                        cmd.env("DISPLAY", display).env("GDK_BACKEND", "x11");
+                    }
                 }
                 cmd.arg(FLAG)
                     .arg(&profile_dir)

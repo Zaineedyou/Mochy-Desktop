@@ -54,6 +54,8 @@ pub(crate) struct IntegrationsUi {
     yt_premium: Option<bool>,
     yt_signing_in: bool,
     yt_asked: bool,
+    // the pasted-cookies field's text, for keyboards the sign-in window can't raise
+    yt_cookie: String,
 }
 
 impl IntegrationsUi {
@@ -771,6 +773,23 @@ fn ytmusic_page<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
     let mut page = col().w_full().gap(12.0).child(back_button(ui, id("int-back"), "Integrations")).child(page_title("YouTube Music"));
     page = page.child(card_group().child(account));
     page = page.child(text(note, font(13.0, TEXT_SECONDARY).line_height(1.45)).margin(12.0, 0.0, 0.0, 8.0));
+    if !signed_in {
+        let paste_btn = id("ytm-cookie-connect");
+        let (field, _, submitted) = text_field(ui, id("ytm-cookie"), &mut shell.settings_ui.integrations.yt_cookie, TextFieldOpts { placeholder: "SAPISID=…; SID=…", max_len: 4096, icon: Some("link"), ..TextFieldOpts::default() });
+        let ready = !shell.settings_ui.integrations.yt_cookie.trim().is_empty() && !signing_in;
+        if (ui.clicked(paste_btn) || submitted) && ready {
+            shell.backend.yt_set_cookie(shell.settings_ui.integrations.yt_cookie.trim().to_string());
+            shell.settings_ui.integrations.yt_cookie.clear();
+            shell.settings_ui.integrations.yt_signing_in = true;
+        }
+        let paste = card_group()
+            .pad(14.0, 14.0, 14.0, 14.0)
+            .gap(10.0)
+            .child(text("Paste cookies instead", bold(13.0, TEXT)))
+            .child(row().gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(action_pill(ui, paste_btn, "Connect", false, ready)))
+            .child(text("If the sign-in window can't raise your keyboard, paste the youtube.com cookies here (SAPISID=…; SID=…) — from a browser's developer tools, or your BitChord sign-in on this computer (~/.local/share/bitchord/google_session.secret, its \"cookie\" value).", font(12.5, TEXT_SECONDARY).line_height(1.45)));
+        page = page.child(paste);
+    }
     page
 }
 

@@ -335,6 +335,7 @@ enum Request {
     YtSignIn,
     YtSignOut,
     YtAccount,
+    YtSetCookie(String),
     // the sign-in window's answer, sent back in by its own thread
     YtLoginOutcome(Option<Result<String, String>>),
     ArtistClip { id: String, url: String, high_quality: bool },
@@ -1430,6 +1431,22 @@ impl Backend {
                                     let _ = outgoing.send(Reply::YtAccount { signed_in: false, premium: None });
                                     Some(Reply::Toast("Signed out of YouTube Music.".into()))
                                 }
+                                Request::YtSetCookie(cookie) => {
+                                    // the pasted-cookies path: the same validation and session the sign-in window's capture takes, for keyboards the window can't raise
+                                    match innertube.set_account_cookie(&cookie).await {
+                                        Ok(()) => {
+                                            yt_forget_profile(library.data_dir().join("google-login-profile")).await;
+                                            let (signed_in, premium) = innertube.account_state().await;
+                                            let _ = outgoing.send(Reply::YtAccount { signed_in, premium });
+                                            Some(Reply::Toast("Signed in to YouTube Music.".into()))
+                                        }
+                                        Err(e) => {
+                                            let (signed_in, premium) = innertube.account_state().await;
+                                            let _ = outgoing.send(Reply::YtAccount { signed_in, premium });
+                                            Some(Reply::Toast(format!("YouTube sign-in failed: {e}")))
+                                        }
+                                    }
+                                }
                                 Request::Profile(edit) => {
                                     let news = tokio::task::spawn_blocking(move || match edit {
                                         ProfileEdit::Create(name) => profiles::create(&name).map(|_| ProfileNews::Changed(profiles::load())).unwrap_or_else(ProfileNews::Failed),
@@ -1579,6 +1596,10 @@ impl Backend {
 
     pub fn yt_account(&self) {
         let _ = self.requests.send(Request::YtAccount);
+    }
+
+    pub fn yt_set_cookie(&self, cookie: String) {
+        let _ = self.requests.send(Request::YtSetCookie(cookie));
     }
 
     // a site check the backend is waiting on, for the window to run in its webview
