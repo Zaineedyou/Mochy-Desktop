@@ -66,10 +66,6 @@ rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # the webview monochrome's quick check runs in, the desktop's web check (like the phone's), not skipped in android/ios builds
 wry = "0.53"
 
-# the check window is a gtk window on linux, where a webview can't live inside the wayland window; wry pulls the same gtk for its own webview
-[target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
-
 # on a phone the window is android's NativeActivity, which winit starts the app inside
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
@@ -95,6 +91,8 @@ souvlaki = { version = "0.9.3", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 # pure-rust d-bus for the mpris media controls, on zbus 5 so it shares one copy with the tray
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+# the check window is a gtk window on linux, where a webview can't live inside the wayland window; wry pulls the same gtk for its own webview
+gtk = "0.18"
 # the statusnotifieritem tray icon without pulling gtk or appindicator c libraries
 ksni = "0.3"
 
