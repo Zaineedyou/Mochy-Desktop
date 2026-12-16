@@ -73,7 +73,7 @@ impl Integrations {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn tick(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32) {
+    pub fn tick(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32, quality: &str) {
         let dt = (now - self.last_tick).clamp(0.0, 1.0) as f64;
         self.last_tick = now;
         if playing {
@@ -89,7 +89,7 @@ impl Integrations {
         if let Some(song) = song.filter(|s| self.song_id.as_deref() == Some(s.id.as_str())) {
             self.scrobble(backend, settings, song, position, duration, playing);
         }
-        self.presence(backend, settings, song, position, duration, playing, now);
+        self.presence(backend, settings, song, position, duration, playing, now, quality);
     }
 
     fn scrobble(&mut self, backend: &Backend, settings: &AppSettings, song: &SongItem, position: f64, duration: f64, playing: bool) {
@@ -111,7 +111,7 @@ impl Integrations {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn presence(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32) {
+    fn presence(&mut self, backend: &Backend, settings: &AppSettings, song: Option<&SongItem>, position: f64, duration: f64, playing: bool, now: f32, quality: &str) {
         let on = pref_bool(settings, &["integrations", "discord", "enabled"], true);
         let clear_on_pause = pref_bool(settings, &["integrations", "discord", "clearOnPause"], false);
         let every = pref_f32(settings, &["integrations", "discord", "refreshSeconds"], 3.0).clamp(1.0, 10.0);
@@ -135,7 +135,7 @@ impl Integrations {
         if !client.is_empty() {
             backend.discord_client(client);
         }
-        backend.presence(Some(activity(settings, song, position, duration, playing)));
+        backend.presence(Some(activity(settings, song, position, duration, playing, quality)));
     }
 }
 
@@ -147,7 +147,20 @@ fn status_image(playing: bool, step: i32) -> String {
     format!("{STATUS_BASE}/status_{}_{step:02}.png", if playing { "playing" } else { "paused" })
 }
 
-// what {quality} stands for: a local file's format, a paired device, or nothing known for a stream
+// the quality line from what the decoder actually opened: codec and rate, each part dropped when unknown
+pub(crate) fn stream_quality(meta: &crate::audio::DecodedMeta) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(codec) = meta.codec.as_deref().filter(|c| !c.is_empty()) {
+        parts.push(codec.to_string());
+    }
+    if let Some(rate) = meta.sample_rate.filter(|r| *r > 0) {
+        let khz = rate as f64 / 1000.0;
+        parts.push(if khz.fract() == 0.0 { format!("{} kHz", khz as u32) } else { format!("{khz:.1} kHz") });
+    }
+    parts.join(" · ")
+}
+
+// what {quality} stands for when the decoder has not said yet: a local file's format, a paired device, or nothing known for a stream
 fn quality_of(song: &SongItem) -> String {
     match song.source.as_deref() {
         None => String::new(),
@@ -229,10 +242,10 @@ fn pick_small(settings: &AppSettings, song: &SongItem, playing: bool, position: 
 }
 
 // discord's status for a song, the same one the settings page previews
-pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, duration: f64, playing: bool) -> Activity {
+pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, duration: f64, playing: bool, quality_override: &str) -> Activity {
     let artist = song.artist_names();
     let album = song.album.as_ref().map(|a| a.name.clone()).unwrap_or_default();
-    let quality = quality_of(song);
+    let quality = if quality_override.is_empty() { quality_of(song) } else { quality_override.to_string() };
     // bitchord's {status} word: Paused while paused, Playing otherwise
     let status_word = if playing { "Playing" } else { "Paused" };
     let text = |key: &str, default: &str, max: usize| line(&fill(pref_str(settings, &["integrations", "discord", key], default), &song.title, &artist, &album, &quality, status_word), max);

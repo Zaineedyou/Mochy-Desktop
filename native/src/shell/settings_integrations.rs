@@ -421,7 +421,8 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let playing = shell.playing();
     let song = shell.current.clone().unwrap_or(sample);
     let (position, duration) = if shell.current.is_some() { (shell.player.position(), shell.player.duration()) } else { (72.0, 214.0) };
-    let a = activity(&shell.settings, &song, position, duration, playing || shell.current.is_none());
+    let quality = shell.player.stats().map(|s| crate::shell::integrations::stream_quality(&s.decoded)).unwrap_or_default();
+    let a = activity(&shell.settings, &song, position, duration, playing || shell.current.is_none(), &quality);
     let scale = 2.0;
     let cover = a.large_image.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 80.0, 80.0, scale));
     let heading = format!("{} {}", if a.kind == 2 { "Listening to" } else { "Playing" }, a.name.clone().unwrap_or_else(|| "Mochy".to_string()));

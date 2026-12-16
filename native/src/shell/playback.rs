@@ -713,7 +713,8 @@ impl Shell {
             self.play.failures = 0;
         }
         let (position, duration, playing) = (self.player.position(), self.player.duration(), self.playing());
-        self.integrations.tick(&self.backend, &self.settings, self.current.as_ref(), position, duration, playing, now);
+        let quality = self.player.stats().map(|s| crate::shell::integrations::stream_quality(&s.decoded)).unwrap_or_default();
+        self.integrations.tick(&self.backend, &self.settings, self.current.as_ref(), position, duration, playing, now, &quality);
     }
 
     // the next song's stream is fetched while this one still has a while to go, so it can fade in (or follow with no gap)
