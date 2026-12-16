@@ -147,10 +147,10 @@ pub fn forget(profile_dir: &std::path::Path) {
 fn store_id(profile_dir: &std::path::Path) -> [u8; 16] {
     use sha1::Digest;
     let file = profile_dir.join("store-id");
-    if let Ok(saved) = std::fs::read(&file)
-        && let Ok(id) = <[u8; 16]>::try_from(saved.as_slice())
-    {
-        return id;
+    if let Ok(saved) = std::fs::read(&file) {
+        if let Ok(id) = <[u8; 16]>::try_from(saved.as_slice()) {
+            return id;
+        }
     }
     let seed = format!("{} {:?} {}", profile_dir.display(), std::time::SystemTime::now(), std::process::id());
     let mut id = [0u8; 16];
