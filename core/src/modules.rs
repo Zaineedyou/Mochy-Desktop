@@ -1415,7 +1415,8 @@ mod mono_match {
             }
         };
         for a in raw_artists {
-            let cleaned = topic.replace_all(&fold_text(a), "");
+            let folded = fold_text(a);
+            let cleaned = topic.replace_all(&folded, "");
             push_parts(&cleaned, &mut out);
         }
         let folded_title = fold_text(raw_title);
