@@ -39,6 +39,8 @@ rust_h264 = { version = "0.6", default-features = false, features = ["std"] }
 cpal = "0.18"
 # the convolver's partitioned fft convolution, and its sofa impulse reader (pure rust hdf5)
 rustfft = "6.4"
+roxmltree = "0.20"
+url = "2"
 sofa-reader = { version = "0.2", default-features = false, features = ["deflate"] }
 rtrb = "0.4"
 rubato = "5"

@@ -1974,7 +1974,11 @@ fn start_module_stream(innertube: &Arc<InnerTube>, song_id: &str, found: modules
         patched_init: None,
     };
     let buffer = StreamBuffer::new();
-    tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
+    if found.format.contains("dash") || info.url.ends_with(".mpd") {
+        tokio::spawn(download_dash(innertube.http.clone(), info.url.clone(), buffer.clone()));
+    } else {
+        tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
+    }
     let meta = StreamMeta { provider, codec, media_id: song_id.to_string(), ..StreamMeta::default() };
     Playable { buffer, duration: None, loudness_db: None, meta }
 }
@@ -1993,6 +1997,218 @@ fn classify_stream_error(reason: &str) -> String {
         return "Couldn't reach YouTube. Check your connection and try again.".into();
     }
     "YouTube wouldn't hand over this song. Try again in a moment.".into()
+}
+
+// a dash manifest's segments download in order into the same buffer a progressive file would fill, init segment first (bitchcord's dash.rs plan logic, adapted to streaming instead of whole-rendition decode)
+async fn download_dash(http: reqwest::Client, manifest_url: String, buffer: Arc<StreamBuffer>) {
+    let text = match http.get(&manifest_url).timeout(Duration::from_secs(30)).send().await {
+        Ok(r) => match r.error_for_status() {
+            Ok(r) => match r.text().await {
+                Ok(t) => t,
+                Err(_) => {
+                    buffer.finish(false);
+                    return;
+                }
+            },
+            Err(_) => {
+                buffer.finish(false);
+                return;
+            }
+        },
+        Err(_) => {
+            buffer.finish(false);
+            return;
+        }
+    };
+    let Some((init, segments)) = dash_plan(&text, &manifest_url) else {
+        buffer.finish(false);
+        return;
+    };
+    for url in std::iter::once(init).chain(segments) {
+        if unwanted(&buffer) {
+            buffer.finish(false);
+            return;
+        }
+        let mut ok = false;
+        for attempt in 0..2 {
+            match http.get(&url).timeout(Duration::from_secs(30)).send().await {
+                Ok(r) if r.status().is_success() => match r.bytes().await {
+                    Ok(bytes) => {
+                        buffer.push(&bytes);
+                        ok = true;
+                        break;
+                    }
+                    Err(_) => break,
+                },
+                Ok(r) if matches!(r.status().as_u16(), 502..=504) && attempt == 0 => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                _ => break,
+            }
+        }
+        if !ok {
+            buffer.finish(false);
+            return;
+        }
+    }
+    buffer.finish(true);
+}
+
+// the rendition to play and its segment addresses out of a dash manifest: flac first (this app has no dolby decoder), then bandwidth
+fn dash_plan(xml: &str, mpd_url: &str) -> Option<(String, Vec<String>)> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let mpd = doc.root_element();
+    if mpd.tag_name().name() != "MPD" {
+        return None;
+    }
+    let base = url::Url::parse(mpd_url).ok()?;
+    let period = mpd.children().find(|n| n.has_tag_name("Period"))?;
+    let period_ms = dash_duration_ms(mpd.attribute("mediaPresentationDuration")).or_else(|| dash_duration_ms(period.attribute("duration"))).unwrap_or(0);
+    let mut reps: Vec<(roxmltree::Node, roxmltree::Node)> = period.children().filter(|n| n.has_tag_name("AdaptationSet")).flat_map(|a| a.children().filter(|n| n.has_tag_name("Representation")).map(move |r| (a, r))).filter(|(a, r)| {
+        let mime = r.attribute("mimeType").or_else(|| a.attribute("mimeType")).unwrap_or("");
+        mime.is_empty() || mime.starts_with("audio/")
+    }).collect();
+    let rank = |codecs: &str| {
+        let c = codecs.to_lowercase();
+        if c.contains("flac") || c.contains("alac") {
+            0
+        } else {
+            1
+        }
+    };
+    reps.sort_by_key(|(_, r)| (rank(r.attribute("codecs").unwrap_or("")), std::cmp::Reverse(r.attribute("bandwidth").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0))));
+    let (set, rep) = reps.into_iter().next()?;
+    let bandwidth: u64 = rep.attribute("bandwidth").and_then(|v| v.parse().ok()).unwrap_or(0);
+    // SegmentTemplate and BaseURL may sit on any level from the representation up
+    fn up<'a, 'i>(n: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Node<'a, 'i>> {
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if let Some(found) = c.children().find(|k| k.has_tag_name(tag)) {
+                return Some(found);
+            }
+            cur = c.parent();
+        }
+        None
+    }
+    let resolve = |base: &url::Url, s: &str| -> Option<String> {
+        if url::Url::parse(s).is_ok() {
+            Some(s.to_string())
+        } else {
+            base.join(s).ok().map(|u| u.to_string())
+        }
+    };
+    let base = {
+        let mut cur = Some(rep);
+        let mut found = None;
+        while let Some(c) = cur {
+            if let Some(b) = c.children().find(|k| k.has_tag_name("BaseURL")).and_then(|b| b.text()) {
+                found = Some(b.trim().to_owned());
+                break;
+            }
+            cur = c.parent();
+        }
+        match found {
+            Some(b) => base.join(&b).ok()?,
+            None => base.clone(),
+        }
+    };
+    let address = |pattern: &str, number: u64, time: u64| -> Option<String> {
+        let mut s = pattern.replace("$RepresentationID$", rep.attribute("id").unwrap_or(""));
+        s = s.replace("$Bandwidth$", &bandwidth.to_string());
+        s = s.replace("$Time$", &time.to_string());
+        // $Number$ or $Number%05d$
+        while let Some(start) = s.find("$Number") {
+            let end = s[start + 1..].find('$').map(|i| start + i + 2)?;
+            let token = &s[start + 1..end - 1];
+            let width = token.split('%').nth(1).and_then(|w| w.trim_start_matches('0').trim_end_matches('d').parse::<usize>().ok());
+            let text = match width {
+                Some(w) => format!("{number:0w$}"),
+                None => number.to_string(),
+            };
+            s.replace_range(start..end, &text);
+        }
+        resolve(&base, &s)
+    };
+    if let Some(template) = up(rep, "SegmentTemplate") {
+        let timescale: u64 = template.attribute("timescale").and_then(|v| v.parse().ok()).unwrap_or(1);
+        let start: u64 = template.attribute("startNumber").and_then(|v| v.parse().ok()).unwrap_or(1);
+        let init = address(template.attribute("initialization")?, start, 0)?;
+        let media = template.attribute("media")?;
+        let mut segments = Vec::new();
+        if let Some(timeline) = template.children().find(|n| n.has_tag_name("SegmentTimeline")) {
+            let (mut time, mut number) = (0u64, start);
+            for s in timeline.children().filter(|n| n.has_tag_name("S")) {
+                if let Some(t) = s.attribute("t").and_then(|v| v.parse::<u64>().ok()) {
+                    time = t;
+                }
+                let d: u64 = s.attribute("d").and_then(|v| v.parse().ok())?;
+                let r: i64 = s.attribute("r").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let count = if r < 0 {
+                    ((period_ms as u128 * timescale as u128 / 1000).saturating_sub(time as u128) / d as u128) as u64
+                } else {
+                    r as u64 + 1
+                };
+                for _ in 0..count {
+                    segments.push(address(media, number, time)?);
+                    time += d;
+                    number += 1;
+                }
+            }
+        } else if let Some(d) = template.attribute("duration").and_then(|v| v.parse::<u64>().ok()) {
+            let total = period_ms as u128 * timescale as u128 / 1000;
+            let count = total.div_ceil(d as u128) as u64;
+            if count == 0 || count >= 100_000 {
+                return None;
+            }
+            for i in 0..count {
+                segments.push(address(media, start + i, i * d)?);
+            }
+        }
+        if segments.is_empty() {
+            return None;
+        }
+        return Some((init, segments));
+    }
+    // no template: a plain segment list, init first, ranges honored by the caller only as whole-segment fetches here
+    let list = up(rep, "SegmentList")?;
+    let _ = set;
+    let init_el = list.children().find(|n| n.has_tag_name("Initialization"))?;
+    let init = resolve(&base, init_el.attribute("sourceURL")?)?;
+    let mut segments = Vec::new();
+    for seg in list.children().filter(|n| n.has_tag_name("SegmentURL")) {
+        if let Some(media) = seg.attribute("media") {
+            segments.push(resolve(&base, media)?);
+        }
+    }
+    if init.is_empty() || segments.is_empty() {
+        return None;
+    }
+    Some((init, segments))
+}
+
+// `PT3M23.648S` and friends, in milliseconds
+fn dash_duration_ms(v: Option<&str>) -> Option<u64> {
+    let s = v?.strip_prefix("PT")?;
+    let (mut ms, mut num) = (0u64, String::new());
+    for c in s.chars() {
+        match c {
+            '0'..='9' | '.' => num.push(c),
+            'H' => {
+                ms += (num.parse::<f64>().ok()? * 3_600_000.0) as u64;
+                num.clear();
+            }
+            'M' => {
+                ms += (num.parse::<f64>().ok()? * 60_000.0) as u64;
+                num.clear();
+            }
+            'S' => {
+                ms += (num.parse::<f64>().ok()? * 1_000.0) as u64;
+                num.clear();
+            }
+            _ => {}
+        }
+    }
+    Some(ms)
 }
 
 // asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can

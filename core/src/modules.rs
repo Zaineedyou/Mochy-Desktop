@@ -519,8 +519,8 @@ pub async fn find_stream(http: &reqwest::Client, module: &Module, track: &Track)
                 return None;
             }
             let format = stream.get("format").or_else(|| stream.get("codec")).and_then(Value::as_str).unwrap_or("").to_lowercase();
-            // segmented streams need a player this app doesn't have yet
-            if ["hls", "m3u8", "dash", "mpd"].iter().any(|f| format.contains(f)) {
+            // dash manifests go to the backend's segment downloader; other segmented forms (hls) have no player here yet
+            if ["hls", "m3u8"].iter().any(|f| format.contains(f)) {
                 return None;
             }
             (stream.get("url")?.as_str()?.to_string(), format)
