@@ -1223,10 +1223,11 @@ impl InnerTube {
             return Ok(info);
         }
 
-        Err(reasons
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| "Couldn't play this song.".to_string()))
+        Err(if reasons.is_empty() {
+            "Couldn't play this song.".to_string()
+        } else {
+            reasons.join("; ")
+        })
     }
 
     pub async fn cached_stream(&self, video_id: &str) -> Option<StreamInfo> {

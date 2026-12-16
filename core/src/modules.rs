@@ -612,8 +612,8 @@ const MONO_SESSION_HOSTS: &[&str] = &["apiv2.monochrome.st", "apiv2n2.monochrome
 // renewed this long before it runs out, the same as monochrome's site, so a song never starts on one about to end
 const MONO_RENEW_AHEAD_S: i64 = 30 * 60;
 const MONO_NO_SESSION_S: i64 = 40 * 60;
-// a song waits at least this long for a first check (the phone's test page waits longer, there is no test page here)
-const MONO_CHECK_WAIT: Duration = Duration::from_secs(8);
+// a song waits at least this long for a first check (the phone's test page waits longer, there is no test page here); it must outlast the webview's own quiet timeout, or a failed check is never observed as failed and every song starts a fresh one
+const MONO_CHECK_WAIT: Duration = Duration::from_secs(12);
 // how long a check that didn't pass rests before the next, by how many in a row didn't
 const MONO_CHECK_REST_MS: &[i64] = &[0, 60_000, 5 * 60_000, 15 * 60_000];
 const MONO_SEARCH_LIMIT: usize = 8;
@@ -740,8 +740,9 @@ fn mono_caches() -> &'static std::sync::Mutex<(std::collections::HashMap<String,
     CACHES.get_or_init(|| std::sync::Mutex::new((std::collections::HashMap::new(), std::collections::HashMap::new())))
 }
 
-// asks each usable server in turn, like the phone's diagnose; a server that just failed waits its turn, unless every one of them did
-pub async fn find_stream_mono(http: &reqwest::Client, module: &mut Module, track: &Track, ua: &str, check: &WebCheckFn) -> Option<Found> {
+// asks each usable server in turn, like the phone's diagnose; a server that just failed waits its turn, unless every one of them did.
+// the error says why the last server didn't give a stream, for the log: falling back to youtube silently is how a broken check hides.
+pub async fn find_stream_mono(http: &reqwest::Client, module: &mut Module, track: &Track, ua: &str, check: &WebCheckFn) -> Result<Found, String> {
     let all = {
         let state = module.monochrome.get_or_insert_with(MonochromeState::default);
         mono_all_servers(state)
@@ -751,23 +752,24 @@ pub async fn find_stream_mono(http: &reqwest::Client, module: &mut Module, track
         all.iter().filter(|s| mono_down_reason(state, s).is_none()).cloned().collect()
     };
     let usable = if usable.is_empty() { all } else { usable };
+    let mut reason = "no monochrome server to ask".to_string();
     for server in &usable {
         let state = module.monochrome.get_or_insert_with(MonochromeState::default);
-        if let Some(found) = mono_resolve_on(http, state, server, track, ua, check).await {
-            return Some(found);
+        match mono_resolve_on(http, state, server, track, ua, check).await {
+            Ok(found) => return Ok(found),
+            Err(why) => reason = why,
         }
     }
-    None
+    Err(reason)
 }
 
-async fn mono_resolve_on(http: &reqwest::Client, state: &mut MonochromeState, server: &MonoServer, track: &Track, ua: &str, check: &WebCheckFn) -> Option<Found> {
+async fn mono_resolve_on(http: &reqwest::Client, state: &mut MonochromeState, server: &MonoServer, track: &Track, ua: &str, check: &WebCheckFn) -> Result<Found, String> {
     let artists = track_artists(track);
     let key = format!("{}|{}|{}", server.url, track.title, artists.join(","));
-    {
-        let caches = mono_caches().lock().ok()?;
+    if let Ok(caches) = mono_caches().lock() {
         if let Some(missed_at) = caches.1.get(&key) {
             if mono_now_ms() - *missed_at < MONO_MISS_MS {
-                return None;
+                return Err(format!("not on {} (recently checked)", server.name));
             }
         }
     }
@@ -783,22 +785,22 @@ async fn mono_resolve_on(http: &reqwest::Client, state: &mut MonochromeState, se
                     Ok(r) => r,
                     Err(_) => {
                         mono_mark_down(state, server, format!("{} didn't answer", server.name));
-                        return None;
+                        return Err(format!("{} didn't answer its search", server.name));
                     }
                 };
                 if !response.status().is_success() {
                     // answered, but not usable this time; the phone doesn't mark it down for this either
-                    return None;
+                    return Err(format!("{} answered {} to its search", server.name, response.status().as_u16()));
                 }
                 mono_clear_down(state, server);
-                let text = response.text().await.ok()?;
+                let text = response.text().await.map_err(|_| format!("{}'s search answer couldn't be read", server.name))?;
                 let candidates = mono_tracks_in(&server.kind, &text);
                 let best = mono_match::ranked(track, &artists, &candidates).into_iter().next();
                 let Some(best) = best else {
                     if let Ok(mut caches) = mono_caches().lock() {
                         caches.1.insert(key.clone(), mono_now_ms());
                     }
-                    return None;
+                    return Err(format!("no matching recording on {} ({} candidates)", server.name, candidates.len()));
                 };
                 let best = best.track.clone();
                 if let Ok(mut caches) = mono_caches().lock() {
@@ -810,8 +812,8 @@ async fn mono_resolve_on(http: &reqwest::Client, state: &mut MonochromeState, se
     };
     // the head of the file: it should open as flac, and its streaminfo says how fine it is
     let opened = mono_open(http, state, server, &found_track.id, ua, check).await?;
-    let info = mono_flac_info(&opened.head)?;
-    Some(Found {
+    let info = mono_flac_info(&opened.head).ok_or_else(|| "Monochrome's stream isn't FLAC".to_string())?;
+    Ok(Found {
         url: opened.url,
         module: "Monochrome".into(),
         format: "flac".into(),
@@ -921,41 +923,60 @@ async fn mono_read_head(mut response: reqwest::Response, max: usize) -> Vec<u8> 
     out
 }
 
-async fn mono_open(http: &reqwest::Client, state: &mut MonochromeState, server: &MonoServer, id: &str, ua: &str, check: &WebCheckFn) -> Option<MonoOpened> {
+async fn mono_open(http: &reqwest::Client, state: &mut MonochromeState, server: &MonoServer, id: &str, ua: &str, check: &WebCheckFn) -> Result<MonoOpened, String> {
     if server.kind == "Relay" {
         // the relay finds the file on the first ask and hands back a link of its own, which plays without the relay's header
         let mut headers = mono_relay_headers(ua);
         headers.push(("Range".into(), "bytes=0-41".into()));
         let url = format!("{}/s/{}?q=flac", server.url.trim_end_matches('/'), enc(id));
-        let response = http.get(&url).headers(header_map(&headers)).timeout(ASK_TIMEOUT).send().await.ok()?;
+        let response = http
+            .get(&url)
+            .headers(header_map(&headers))
+            .timeout(ASK_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| format!("{} didn't answer its stream ask", server.name))?;
         if !response.status().is_success() {
-            return None;
+            return Err(format!("{} answered {} to its stream ask", server.name, response.status().as_u16()));
         }
-        let link = response.headers().get("X-Relay-Stream").and_then(|v| v.to_str().ok()).map(str::to_string).filter(|l| l.starts_with(&format!("{}/", origin_of(&server.url))))?;
+        let link = response
+            .headers()
+            .get("X-Relay-Stream")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .filter(|l| l.starts_with(&format!("{}/", origin_of(&server.url))))
+            .ok_or_else(|| format!("{} gave no stream link", server.name))?;
         let head = mono_read_head(response, 42).await;
-        return Some(MonoOpened { url: link, head, headers: mono_stream_headers(ua) });
+        return Ok(MonoOpened { url: link, head, headers: mono_stream_headers(ua) });
     }
     // monochrome's own servers only stream to a session from its quick check, one they turn down is dropped and the check runs once more
     let base = format!("{}/track/{}", server.url.trim_end_matches('/'), id);
     let gated = MONO_SESSION_HOSTS.contains(&host_of(&server.url).as_str());
-    let mut held = if gated { Some(mono_session_value(http, state, ua, check).await?) } else { None };
+    let mut held = if gated {
+        Some(mono_session_value(http, state, ua, check).await.ok_or_else(|| "Monochrome's quick check hasn't passed yet".to_string())?)
+    } else {
+        None
+    };
     let mut headers = mono_stream_headers(ua);
     headers.push(("Range".into(), "bytes=0-41".into()));
     for attempt in 0..2 {
         let url = mono_with_session(&base, held.as_deref());
         let response = http.get(&url).headers(header_map(&headers)).timeout(ASK_TIMEOUT).send().await;
-        let Some(response) = response.ok() else { return None };
+        let Some(response) = response.ok() else {
+            return Err(format!("{} didn't answer its stream ask", server.name));
+        };
         if response.status().is_success() {
             let head = mono_read_head(response, 42).await;
-            return Some(MonoOpened { url, head, headers: mono_stream_headers(ua) });
+            return Ok(MonoOpened { url, head, headers: mono_stream_headers(ua) });
         }
-        if !gated || response.status().as_u16() != 401 || attempt == 1 {
-            return None;
+        let code = response.status().as_u16();
+        if !gated || code != 401 || attempt == 1 {
+            return Err(format!("{} answered {code} to its stream ask", server.name));
         }
         mono_forget_session(state);
-        held = Some(mono_session_value(http, state, ua, check).await?);
+        held = Some(mono_session_value(http, state, ua, check).await.ok_or_else(|| "Monochrome's quick check hasn't passed yet".to_string())?);
     }
-    None
+    Err(format!("{} gave no stream", server.name))
 }
 
 fn mono_with_session(url: &str, value: Option<&str>) -> String {

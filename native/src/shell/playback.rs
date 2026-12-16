@@ -21,9 +21,6 @@ const AUTOPLAY_AHEAD: usize = 3;
 // autoplay gives up after this many answers in a row brought nothing new
 const AUTOPLAY_MISSES: u8 = 3;
 
-// songs that may fail one after another before playback stops instead of skipping on, the same limit as the phone
-const FAILURES_BEFORE_STOP: u8 = 3;
-
 // from this many failures in a row it's likely the speaker or the connection and not the songs, so both start fresh
 const FAILURES_BEFORE_FRESH_START: u8 = 2;
 
@@ -776,7 +773,7 @@ impl Shell {
         }
     }
 
-    // a song that couldn't play, the popup says so and the next song starts, unless people asked otherwise or the last few failed too
+    // a song that couldn't play: a toast says so and the next song starts, unless people asked otherwise, the speaker is broken, or the queue ran out
     pub(crate) fn playback_failed(&mut self, message: String) {
         let (title, song_id) = self.current.as_ref().map_or_else(|| ("This song".to_string(), String::new()), |s| (s.title.clone(), s.id.clone()));
         crate::diag::log(&format!("couldn't play {song_id}: {message}"));
@@ -786,18 +783,14 @@ impl Shell {
         if self.play.failures >= FAILURES_BEFORE_FRESH_START {
             self.start_fresh();
         }
-        // a run of failures is bigger than any one song, so playback stops here instead of skipping through the whole queue
-        let in_a_row = self.play.failures >= FAILURES_BEFORE_STOP;
-        // a broken sound output fails every song the same way, so skipping ahead would only fail through the whole queue
-        let auto_skip = !in_a_row && !pref_bool(&self.settings, &["playback", "disableAutoSkip"], false) && !is_output_error(&message);
+        // a broken sound output fails every song the same way, so skipping ahead would only fail through the whole queue; otherwise a failed song is skipped with a toast and the queue keeps moving, however many in a row — the popup is only for when there's nowhere left to skip to
+        let auto_skip = !pref_bool(&self.settings, &["playback", "disableAutoSkip"], false) && !is_output_error(&message);
         self.alert_song = Some(self.index);
         if auto_skip && self.index + 1 < self.queue.len() {
             let failed = self.index;
             self.play_index(failed + 1);
-            self.alert = Some(Alert::problem(format!("Skipped \u{201c}{title}\u{201d}"), format!("{message} The next song is playing instead."), vec![AlertAction::Retry, AlertAction::Dismiss]));
-            self.alert_song = Some(failed);
+            self.toast(format!("Couldn't play \u{201c}{title}\u{201d} — skipped. {message}"));
         } else {
-            let message = if in_a_row { format!("{message} The last few songs didn't play either, so playback stopped here instead of skipping on.") } else { message };
             self.alert = Some(Alert::problem(format!("Couldn't play \u{201c}{title}\u{201d}"), message, vec![AlertAction::Skip, AlertAction::Retry]));
         }
     }

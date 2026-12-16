@@ -214,7 +214,7 @@ impl Ui {
         self.clicked = None;
         self.context = if self.input.secondary { self.hot } else { None };
         self.went_back = self.input.back;
-        self.lock_swipe_axis(time);
+        self.lock_swipe_axis(time, rows.is_some());
         self.track_swipe(time, rows);
         if self.input.pressed {
             self.active = self.hot;
@@ -546,13 +546,20 @@ impl Ui {
         self.went_back
     }
 
-    // a swipe is never perfectly straight, so it keeps to the way it started, otherwise the page drifts while a shelf slides
-    fn lock_swipe_axis(&mut self, time: f32) {
+    // a new touch decides its scroll direction fresh, like on the phone, however soon after the last one it lands
+    pub fn begin_swipe(&mut self) {
+        self.swipe_axis = None;
+        self.swipe_undecided = (0.0, 0.0);
+    }
+
+    // a swipe is never perfectly straight, so it keeps to the way it started, otherwise the page drifts while a shelf slides; like on the phone, the direction is decided once per touch and held until the finger lifts, and over a sideways shelf a mostly-sideways swipe is the shelf's even if it drifts up or down a little
+    fn lock_swipe_axis(&mut self, time: f32, over_shelf: bool) {
         let (dx, dy) = (self.input.scroll_x_direct, self.input.scroll_direct);
         if dx == 0.0 && dy == 0.0 {
             return;
         }
-        if time - self.swipe_axis_at > SWIPE_PAUSE {
+        // a finger still down keeps its axis through pauses in the drag; only trackpad bursts (no finger, no button) re-decide after a pause
+        if !self.input.touching && !self.input.down && time - self.swipe_axis_at > SWIPE_PAUSE {
             self.swipe_axis = None;
             self.swipe_undecided = (0.0, 0.0);
         }
@@ -569,7 +576,8 @@ impl Ui {
                 // the few points held back while deciding still count, so nothing feels lost
                 (self.input.scroll_x_direct, self.input.scroll_direct) = (x, y);
                 self.swipe_undecided = (0.0, 0.0);
-                *self.swipe_axis.insert(if x.abs() > y.abs() { Axis::X } else { Axis::Y })
+                let sideways = if over_shelf { x.abs() >= y.abs() * 0.6 } else { x.abs() > y.abs() };
+                *self.swipe_axis.insert(if sideways { Axis::X } else { Axis::Y })
             }
         };
         match axis {

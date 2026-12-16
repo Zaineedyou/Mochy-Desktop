@@ -311,9 +311,9 @@ const WEBCHECK_POLL: Duration = Duration::from_millis(400);
 // long enough to open mochy and tap once the check shows, matching the backend's patience for it
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const WEBCHECK_TIMEOUT: Duration = Duration::from_secs(90);
-// the check running quietly, out of sight, gets this long before it's given up on
+// the check running quietly, out of sight, gets this long before it's given up on; shorter than the backend's wait for a first check (12s), so a check that goes nowhere is observed as failed there and rests, instead of every song starting a fresh one
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const WEBCHECK_QUIET: Duration = Duration::from_secs(20);
+const WEBCHECK_QUIET: Duration = Duration::from_secs(10);
 // cloudflare's check box size, so the page lays out the same hidden as shown
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const WEBCHECK_CARD_W: f64 = 300.0;
@@ -326,12 +326,8 @@ impl WebCheck {
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
-            if self.needs_tap {
-                self.window.show_all();
-                let _ = self.view.set_visible(true);
-            } else {
-                self.window.hide();
-            }
+            // transparency, not hiding: a hidden gtk window's webview can sit idle with its timers throttled ("document hidden"), while a mapped invisible one keeps running the check
+            self.window.set_opacity(if self.needs_tap { 1.0 } else { 0.0 });
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -1027,6 +1023,9 @@ impl Running {
         {
             use gtk::prelude::*;
             use wry::WebViewBuilderExtUnix;
+            // webkit's bubblewrap web-process sandbox can't run inside a proot/container; without this the page never really loads and no token ever arrives
+            std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
             gtk::init().map_err(|_| "gtk wouldn't start".to_string())?;
             let window = gtk::Window::new(gtk::WindowType::Toplevel);
             window.set_title("Monochrome check");
@@ -1035,7 +1034,7 @@ impl Running {
             let fixed = gtk::Fixed::new();
             window.add(&fixed);
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                wry::WebViewBuilder::new().with_url(url).with_transparent(true).with_visible(false).build_gtk(&fixed)
+                wry::WebViewBuilder::new().with_url(url).with_transparent(true).build_gtk(&fixed)
             }));
             let view = match built {
                 Ok(Ok(view)) => view,
@@ -1043,8 +1042,9 @@ impl Running {
                 Err(_) => return Err("the check page wouldn't open".into()),
             };
             let _ = view.set_bounds(webcheck_rect(0.0, 0.0, WEBCHECK_CARD_W, WEBCHECK_CARD_H));
-            fixed.show_all();
-            window.hide();
+            // mapped but fully transparent until the check wants a tap (see apply_visibility)
+            window.set_opacity(0.0);
+            window.show_all();
             Ok(WebCheck { view, window, token_field: field.to_string(), started: now, last_poll: now, needs_tap: false, result })
         }
         #[cfg(not(target_os = "linux"))]
@@ -1221,9 +1221,10 @@ impl Running {
             TouchPhase::Started if self.finger.is_none() => {
                 // a finger landing on a gliding list just stops it, the way ios does, instead of tapping what's under it
                 let text_hit = self.ui.text_field_id_at(at.0, at.1);
-                // a landing on a text field is a tap to focus it, not a scroll to catch: focus it now, because touch focus otherwise only lands at release and a caught scroll eats that release entirely, leaving the keyboard up with no field focused to type into
-                let caught = self.fling.take().is_some() && text_hit.is_none();
-                self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false });
+                // a finger landing on a gliding list stops it, but that alone doesn't make the touch a scroll: scrolling only starts once the finger actually travels (below), so a tap that lands on a still-gliding list and lifts without moving still clicks what is under it instead of being eaten to stop the glide
+                let _ = self.fling.take();
+                self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: false, held: false });
+                self.ui.begin_swipe();
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
                 self.ime_press = true;
@@ -1518,9 +1519,9 @@ impl Running {
         }
     }
 
-    // how often live motion may draw when it shouldn't run at the screen's full rate, none when it can
+    // how often live motion may draw: animation frames cap at 60fps whatever the display runs at (120hz redraws burn battery for motion nobody can see), and at half that on the software rasterizer or while unfocused; input frames are not capped, they arrive through dirty instead
     fn frame_cap(&self) -> Option<Duration> {
-        (self.software || self.shell.is_restricted()).then_some(CAPPED_FRAME)
+        Some(if self.software || self.shell.is_restricted() { CAPPED_FRAME } else { Duration::from_millis(16) })
     }
 
     // carries out what the shell asked of the window, from a button, a shortcut, the tray or mpris

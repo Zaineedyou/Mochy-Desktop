@@ -1,6 +1,6 @@
 // one long-lived thread that turns the current song into samples at the speaker's rate, fades into the next one, and keeps the ring topped up
 
-use super::convolver::{load_ir, Convolver};
+use super::convolver::{load_ir, ConvSettings, Convolver};
 use super::stream::{Reader, StreamBuffer};
 use super::Shared;
 use rtrb::Producer;
@@ -89,10 +89,12 @@ struct Decoder {
     // the impulse convolver over the mixed stereo, and the impulse+rate it was built from
     conv: Option<Convolver>,
     conv_key: String,
+    // the last convolver settings snapshot applied, so unchanged settings aren't cloned on every decode block
+    conv_cache: Option<ConvSettings>,
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0, conv: None, conv_key: String::new() };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0, conv: None, conv_key: String::new(), conv_cache: None };
     loop {
         // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
         let command = if d.current.is_none() && d.ready.is_empty() {
@@ -245,7 +247,7 @@ impl Decoder {
             Some(mut stereo) => {
                 scale(&mut stereo, track.gain);
                 track.frames += (stereo.len() / 2) as u64;
-                apply_conv(&mut self.conv, &mut self.conv_key, &self.shared, self.rate, &mut stereo);
+                apply_conv(&mut self.conv, &mut self.conv_key, &mut self.conv_cache, &self.shared, self.rate, &mut stereo);
                 spread(&stereo, self.channels, &mut self.ready);
             }
             None => self.finish_current(),
@@ -336,7 +338,7 @@ impl Decoder {
         fade.done += frames as u64;
         fade.next.frames += frames as u64;
         cur.frames += frames as u64;
-        apply_conv(&mut self.conv, &mut self.conv_key, &self.shared, self.rate, &mut mixed);
+        apply_conv(&mut self.conv, &mut self.conv_key, &mut self.conv_cache, &self.shared, self.rate, &mut mixed);
         spread(&mixed, self.channels, &mut self.ready);
         let over = fade.done >= fade.total || (fade.out_ended && fade.out.is_empty()) || next_ended;
         if over {
@@ -371,27 +373,39 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
-// the impulse over the mixed stereo, (re)loaded only when the picked file or the speaker rate changes
-fn apply_conv(conv: &mut Option<Convolver>, conv_key: &mut String, shared: &Shared, rate: u32, stereo: &mut [f32]) {
-    let settings = match shared.conv.lock() {
-        Ok(s) => s.clone(),
+// the impulse over the mixed stereo, (re)loaded only when the picked file or the speaker rate changes.
+// settings are compared under the lock and cloned into the cache only when they actually changed, so the per-block path allocates nothing
+fn apply_conv(conv: &mut Option<Convolver>, conv_key: &mut String, cached: &mut Option<ConvSettings>, shared: &Shared, rate: u32, stereo: &mut [f32]) {
+    let changed = match shared.conv.lock() {
+        Ok(s) => {
+            let same = cached.as_ref().is_some_and(|c| c.enabled == s.enabled && c.mode == s.mode && c.wet == s.wet && c.path == s.path && c.rates == s.rates);
+            if !same {
+                *cached = Some(s.clone());
+            }
+            !same
+        }
         Err(_) => return,
     };
-    let Some(path) = settings.enabled.then(|| settings.resolve(rate)).flatten() else {
-        *conv = None;
-        conv_key.clear();
-        return;
-    };
-    let key = format!("{}@{rate}#{}", path.display(), settings.mode);
-    if *conv_key != key {
-        *conv_key = key.clone();
-        *conv = load_ir(&path, rate, settings.mode).map(|ir| Convolver::new(ir, rate, settings.wet, key));
-        if conv.is_none() {
-            crate::diag::log(&format!("convolver: could not load impulse {}", path.display()));
+    if changed {
+        let settings = cached.as_ref().expect("just filled");
+        let Some(path) = settings.enabled.then(|| settings.resolve(rate)).flatten() else {
+            *conv = None;
+            conv_key.clear();
+            return;
+        };
+        let key = format!("{}@{rate}#{}", path.display(), settings.mode);
+        if *conv_key != key {
+            *conv_key = key.clone();
+            *conv = load_ir(&path, rate, settings.mode).map(|ir| Convolver::new(ir, rate, settings.wet, key));
+            if conv.is_none() {
+                crate::diag::log(&format!("convolver: could not load impulse {}", path.display()));
+            }
+        }
+        if let Some(c) = conv.as_mut() {
+            c.set_wet(settings.wet);
         }
     }
     if let Some(c) = conv.as_mut() {
-        c.set_wet(settings.wet);
         c.process(stereo);
     }
 }

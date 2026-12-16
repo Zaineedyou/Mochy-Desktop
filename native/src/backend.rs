@@ -371,10 +371,17 @@ impl WebCheckBridge {
         if let Ok(mut slot) = self.request.lock() {
             *slot = Some((url.to_string(), field.to_string()));
         }
+        crate::diag::log("monochrome: quick check asked for");
         (self.wake)();
         match rx.recv_timeout(Duration::from_secs(95)) {
-            Ok(token) if !token.is_empty() => Some(token),
-            _ => None,
+            Ok(token) if !token.is_empty() => {
+                crate::diag::log("monochrome: quick check passed, token in hand");
+                Some(token)
+            }
+            _ => {
+                crate::diag::log("monochrome: quick check didn't pass (no token from the webview)");
+                None
+            }
         }
     }
 
@@ -433,9 +440,9 @@ impl Backend {
                     };
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
-                    let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
+                    let image_gate = Arc::new(tokio::sync::Semaphore::new(2));
                     // caps concurrent mood category cover prefetches to avoid YouTube rate-limiting
-                    let mood_gate = Arc::new(tokio::sync::Semaphore::new(3));
+                    let mood_gate = Arc::new(tokio::sync::Semaphore::new(2));
 
                     // start mochy link in the background so pairing, mDNS, remote control and library sync stay live
                     let ev_link = link_outgoing.clone();
@@ -680,7 +687,16 @@ impl Backend {
                                             // monochrome keeps state of its own (servers, its quick-check session), so it is asked with a copy whose state is written back either way
                                             let found = if modules::is_monochrome(module) {
                                                 let mut mine = module.clone();
-                                                let found = modules::find_stream_mono(&innertube.http, &mut mine, &track_of(&song), &mono_user_agent(), &webcheck_fn).await;
+                                                let found = match modules::find_stream_mono(&innertube.http, &mut mine, &track_of(&song), &mono_user_agent(), &webcheck_fn).await {
+                                                    Ok(found) => {
+                                                        crate::diag::log(&format!("monochrome: playing {} ({})", found.module, song.title));
+                                                        Some(found)
+                                                    }
+                                                    Err(why) => {
+                                                        crate::diag::log(&format!("monochrome: no stream for {} ({why})", song.title));
+                                                        None
+                                                    }
+                                                };
                                                 let mut list = mods.write().await;
                                                 if let Some(slot) = list.iter_mut().find(|m| m.id == mine.id) {
                                                     // keep whatever the switch says now; only monochrome's own state moved
